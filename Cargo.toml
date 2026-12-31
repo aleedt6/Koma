@@ -1,6 +1,6 @@
 [package]
 name = "koma"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2021"
 description = "Koma: aplicación nativa de escritorio para explorar y ver anime (Rust + egui + libmpv)"
 license = "MIT"

@@ -98,6 +98,11 @@ fn migrate_dir(legacy: &Path, new: &Path) -> PathBuf {
         return new.to_path_buf();
     }
     if legacy.exists() {
+        // En Windows el directorio padre del destino debe existir para poder mover la carpeta
+        // (p. ej. `%LOCALAPPDATA%\Koma` antes de mover `…\AnimePlayer\cache`).
+        if let Some(parent) = new.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
         if std::fs::rename(legacy, new).is_ok() {
             return new.to_path_buf();
         }
@@ -159,7 +164,17 @@ mod tests {
         assert!(!new.join("animeplayer.db").exists());
         assert_eq!(std::fs::read(new.join("koma.db")).unwrap(), b"db");
 
-        // 3) Si ya existe la carpeta nueva, no se toca ni se sobrescribe nada.
+        // 3) La carpeta destino puede estar en un padre que aún no existe (caso de la caché:
+        //    %LOCALAPPDATA%\Koma\cache antes de que exista %LOCALAPPDATA%\Koma).
+        let legacy_cache = base.join("OldCache").join("cache");
+        std::fs::create_dir_all(legacy_cache.join("images")).unwrap();
+        std::fs::write(legacy_cache.join("images").join("a.img"), b"img").unwrap();
+        let new_cache = base.join("NewRoot").join("cache");
+        assert_eq!(migrate_dir(&legacy_cache, &new_cache), new_cache);
+        assert!(new_cache.join("images").join("a.img").is_file());
+        assert!(!legacy_cache.exists());
+
+        // 4) Si ya existe la carpeta nueva, no se toca ni se sobrescribe nada.
         let other_legacy = base.join("Legacy2");
         std::fs::create_dir_all(&other_legacy).unwrap();
         std::fs::write(other_legacy.join("x"), b"old").unwrap();
