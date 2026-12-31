@@ -798,7 +798,7 @@ mod tests {
     #[test]
     fn migraciones_son_idempotentes() {
         // Abrir dos veces la misma base no debe fallar ni perder datos.
-        let dir = std::env::temp_dir().join(format!("animeplayer-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("koma-test-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let path = dir.join("m.db");
         let _ = std::fs::remove_file(&path);

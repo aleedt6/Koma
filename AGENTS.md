@@ -1,13 +1,17 @@
-# Koma (AnimePlayer) - restricciones permanentes del proyecto
+# Koma - restricciones permanentes del proyecto
 
 Este archivo define las reglas arquitectónicas, visuales y de producto que toda persona
 (o agente) que modifique el proyecto debe respetar. Si algo aquí contradice una petición
 puntual, gana la petición puntual, pero por defecto estas reglas son vinculantes.
 
-La aplicación se llama **Koma** (nombre visible, ejecutable `Koma.exe`, título de ventana,
-marca e icono). El paquete Rust, la librería, la carpeta de datos `%APPDATA%\AnimePlayer` y
-las variables de entorno `ANIMEPLAYER_*` conservan el nombre interno `animeplayer` por
-compatibilidad con los datos de usuario existentes.
+La aplicación se llama **Koma** en todos los ámbitos: paquete y librería Rust (`koma`),
+binario `koma.exe`, distribución e instalador (`Koma.exe`, `Koma-Setup-<versión>.exe`), título
+de ventana, marca e icono, carpeta de datos `%APPDATA%\Koma`, caché `%LOCALAPPDATA%\Koma\cache`,
+base de datos `koma.db`, registro `koma.log`, variables de entorno `KOMA_*` y repositorio
+`github.com/aleedt6/Koma`. Los nombres históricos `AnimePlayer`, `animeplayer.db`,
+`%APPDATA%\AnimePlayer` y `ANIMEPLAYER_*` solo se aceptan como alias de migración
+(`src/services/paths.rs`, `main.rs`, `mpv.rs`, `autopilot.rs`); no deben aparecer en textos
+visibles ni en código nuevo.
 
 ## 1. Producto
 
@@ -131,8 +135,9 @@ Resolución de streams (verificada):
 
 ## 5. Persistencia (SQLite)
 
-Directorio de datos estándar de Windows (`%APPDATA%\AnimePlayer`), caché en
-`%LOCALAPPDATA%\AnimePlayer\cache`. Tablas: `settings`, `favorites`, `anime_state`,
+Directorio de datos estándar de Windows (`%APPDATA%\Koma`), caché en
+`%LOCALAPPDATA%\Koma\cache` (migración automática desde `AnimePlayer` en el primer arranque).
+Tablas: `settings`, `favorites`, `anime_state`,
 `episode_progress`, `metadata_cache`, `catalog_cache`, `provider_links`, `skip_times`,
 `skip_rules`, `migrations` (`PRAGMA user_version`, migraciones aditivas v1 y v2).
 Identificadores estables (`anime_id` de AnimeAV1 + `mal_id`).
@@ -147,7 +152,7 @@ Identidad: **grafito cálido + acento bermellón japonés (shu-iro)**, cinematog
   `Koma.svg` en `assets/brand/koma-mark-{96,512}.png`) + wordmark «Koma» en Manrope ExtraBold
   en la navegación; icono de ventana `assets/icons/koma-256.png` e icono del ejecutable
   `assets/icons/koma.ico` (incrustado con `winresource` en `build.rs`). El nombre visible es
-  siempre «Koma»; «AnimePlayer» solo permanece en identificadores internos y rutas de datos.
+  siempre «Koma».
 - Modales y popovers: el fondo atenuado y el modal van en `Order::Foreground` (el modal creado
   después); **no** usar `Order::Tooltip` para modales, porque los popups de los desplegables
   (`ComboBox`) se dibujan en `Foreground` y quedarían ocultos detrás. El cuerpo con scroll de
@@ -209,6 +214,27 @@ de episodios. Imágenes asíncronas con límite de concurrencia (6), caché RAM 
 y caché en disco; cancelar/ignorar solicitudes obsoletas (búsqueda con contador de generación).
 Reutilizar `reqwest::Client` (pool HTTP/2). No reconstruir datos en cada frame. No inventar
 cifras de rendimiento.
+
+## 8 bis. Distribución y actualizaciones
+
+- **Repositorio**: `github.com/aleedt6/Koma` (público). Las releases se publican con el
+  workflow `.github/workflows/release.yml` al empujar una etiqueta `vX.Y.Z` (debe coincidir con
+  `Cargo.toml`): calidad (`fmt`, `clippy`, `test`), `scripts/fetch-libmpv.ps1`, build release,
+  firma opcional (`scripts/sign.ps1` con los secretos `WINDOWS_CERT_PFX_BASE64` y
+  `WINDOWS_CERT_PASSWORD`), instalador Inno Setup (`installer/Koma.iss`), ZIP portable y
+  `SHA256SUMS.txt`; assets: `Koma-Setup-<versión>.exe` (+ `.sha256`), `Koma-<versión>-portable.zip`,
+  `Koma-<versión>.exe`.
+- **Instalador**: Inno Setup 6+, por usuario en `%LOCALAPPDATA%\Programs\Koma` (sin UAC),
+  `AppMutex=KomaAppMutex` (la app crea ese mutex con nombre en `main.rs`), desinstalador y
+  relanzamiento de Koma al final de una instalación silenciosa.
+- **Actualizador** (`src/services/update.rs`, sección «Actualizaciones» en Ajustes): comprueba
+  `/releases/latest` en segundo plano al iniciar (sin bloquear) y bajo petición; solo acepta
+  releases estables más nuevas que publicen instalador **y** `.sha256`; descarga en streaming a
+  `…\updates`, verifica el SHA-256 y solo entonces lanza el instalador silencioso y cierra la
+  app. Nunca se ejecuta un instalador sin verificar. La comprobación silenciosa no muestra
+  errores; la manual sí.
+- **Firma**: `scripts/sign.ps1` (signtool, SHA-256, sello RFC 3161). SmartScreen solo deja de
+  avisar con un certificado OV/EV de una CA de confianza y reputación; no afirmar lo contrario.
 
 ## 9. Verificación obligatoria antes de entregar
 

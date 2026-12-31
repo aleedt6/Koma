@@ -1,4 +1,4 @@
-//! Sistema visual de AnimePlayer: grafito cálido + acento bermellón (shu-iro).
+//! Sistema visual de Koma: grafito cálido + acento bermellón (shu-iro).
 //! Todos los colores, radios y espaciados nacen aquí (ver AGENTS.md).
 
 use egui::{Color32, CornerRadius, Shadow, Stroke, TextStyle, ThemePreference, Visuals};

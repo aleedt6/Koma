@@ -30,7 +30,7 @@ static RUNTIME_HANDLE: OnceLock<tokio::runtime::Handle> = OnceLock::new();
 pub fn init_runtime() -> tokio::runtime::Runtime {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)
-        .thread_name("animeplayer-net")
+        .thread_name("koma-net")
         .enable_all()
         .build()
         .expect("no se pudo crear el runtime de Tokio");

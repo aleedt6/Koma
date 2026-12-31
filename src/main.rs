@@ -1,8 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use animeplayer::app::{self, App, APP_VERSION};
-use animeplayer::database::Database;
-use animeplayer::services::paths::AppPaths;
+use koma::app::{self, App, APP_VERSION};
+use koma::database::Database;
+use koma::services::paths::AppPaths;
 use std::fs::OpenOptions;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -12,9 +12,17 @@ fn init_logging(paths: &AppPaths) {
     let file = OpenOptions::new()
         .create(true)
         .append(true)
-        .open(paths.logs_dir.join("animeplayer.log"));
-    let filter = tracing_subscriber::EnvFilter::try_from_env("ANIMEPLAYER_LOG")
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info,wgpu=warn,naga=warn"));
+        .open(paths.logs_dir.join("koma.log"));
+    // `KOMA_LOG` (o el histórico `ANIMEPLAYER_LOG`) ajusta el filtro de tracing.
+    let filter = ["KOMA_LOG", "ANIMEPLAYER_LOG"]
+        .iter()
+        .find_map(|name| {
+            std::env::var(name)
+                .ok()
+                .filter(|v| !v.is_empty())
+                .and_then(|v| tracing_subscriber::EnvFilter::try_new(v).ok())
+        })
+        .unwrap_or_else(|| tracing_subscriber::EnvFilter::new("info,wgpu=warn,naga=warn"));
     match file {
         Ok(f) => {
             let writer = Mutex::new(f);
@@ -50,7 +58,7 @@ fn main() -> eframe::Result<()> {
     let _instance_mutex = hold_instance_mutex();
     let paths = AppPaths::resolve();
     init_logging(&paths);
-    let app_name = animeplayer::ui::brand::NAME;
+    let app_name = koma::ui::brand::NAME;
     tracing::info!(
         "{app_name} {APP_VERSION} iniciando (datos: {})",
         paths.data_dir.display()
@@ -62,7 +70,7 @@ fn main() -> eframe::Result<()> {
         .unwrap_or_default();
 
     let rt = app::init_runtime();
-    let icon = std::sync::Arc::new(animeplayer::ui::brand::window_icon());
+    let icon = std::sync::Arc::new(koma::ui::brand::window_icon());
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()

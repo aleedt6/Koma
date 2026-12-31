@@ -2,7 +2,7 @@
 
 **Koma** es una aplicación nativa de escritorio para Windows x64 (Rust + `egui`/`eframe`/`glow` + `libmpv` vía Render API) para explorar un catálogo real de anime, consultar fichas, elegir episodios, reproducirlos dentro de la misma ventana y continuar desde donde se dejó. Toda la interfaz está en español.
 
-> El paquete Rust, la carpeta de datos (`%APPDATA%\AnimePlayer`) y las variables de entorno (`ANIMEPLAYER_*`) conservan el nombre interno histórico `animeplayer` para no perder los datos de usuario existentes; el nombre visible, el ejecutable (`Koma.exe`), la barra de título, la marca y el icono son **Koma** (marca «K» bermellón `#FA5B48` + wordmark, a partir de `Koma.svg`).
+> Todo el proyecto usa el nombre **Koma**: paquete y librería Rust (`koma`), binario `koma.exe`, distribución `Koma.exe`, instalador `Koma-Setup-<versión>.exe`, carpeta de datos `%APPDATA%\Koma`, caché `%LOCALAPPDATA%\Koma\cache`, base de datos `koma.db`, registro `koma.log` y variables de entorno `KOMA_*`. Si existe una instalación anterior con el nombre histórico `AnimePlayer` (`%APPDATA%\AnimePlayer`, `animeplayer.db`, `%LOCALAPPDATA%\AnimePlayer\cache` o variables `ANIMEPLAYER_*`), la primera vez se migran automáticamente los datos y la caché. La marca es la «K» bermellón `#FA5B48` + wordmark, generada a partir de `Koma.svg`.
 
 > Las reglas arquitectónicas y visuales permanentes están en [`AGENTS.md`](AGENTS.md). Este documento describe cómo compilar, ejecutar, empaquetar y qué se ha verificado realmente.
 
@@ -28,7 +28,7 @@ cargo build --release
 .\target\release\koma.exe
 ```
 
-En desarrollo también funciona `cargo run --release`: la DLL se busca en `ANIMEPLAYER_MPV_DLL`, junto al ejecutable, en `mpv\` junto al ejecutable, en `vendor\mpv\` (raíz del proyecto) y en el directorio de trabajo.
+En desarrollo también funciona `cargo run --release`: la DLL se busca en `KOMA_MPV_DLL` (o el alias `ANIMEPLAYER_MPV_DLL`), junto al ejecutable, en `mpv\` junto al ejecutable, en `vendor\mpv\` (raíz del proyecto) y en el directorio de trabajo. La DLL no se versiona (123 MB supera el límite de GitHub): obtenla con `powershell -ExecutionPolicy Bypass -File scripts\fetch-libmpv.ps1`, que descarga la última build `mpv-dev-x86_64` de `shinchiro/mpv-winbuild-cmake` y extrae `libmpv-2.dll` y las cabeceras en `vendor\mpv\`.
 
 ### Distribución (`dist/`)
 
@@ -67,7 +67,7 @@ dist\Koma.exe
 | N / P | Episodio siguiente / anterior |
 | C | Subtítulos (con indicador) |
 | S | Saltar el contenido AniSkip activo (opening / ending / resumen) |
-| F12 | Guardar captura interna de la ventana en `%APPDATA%\AnimePlayer\screenshots\` |
+| F12 | Guardar captura interna de la ventana en `%APPDATA%\Koma\screenshots\` |
 
 Los atajos se ignoran si hay un campo de texto enfocado y no revelan los controles cuando solo muestran un OSD (volumen, subtítulos, saltos). Los controles se ocultan a los ~2,5 s de inactividad y permanecen visibles si el puntero está sobre ellos o hay un menú abierto.
 
@@ -108,10 +108,11 @@ Los atajos se ignoran si hay un campo de texto enfocado y no revelan los control
 
 ### Persistencia
 
-- Directorio de datos: `%APPDATA%\AnimePlayer` (base de datos `animeplayer.db`, `logs\animeplayer.log`, `screenshots\`).
-- Caché reconstruible: `%LOCALAPPDATA%\AnimePlayer\cache` (imágenes y respuestas).
+- Directorio de datos: `%APPDATA%\Koma` (base de datos `koma.db`, `logs\koma.log`, `screenshots\`).
+- Caché reconstruible: `%LOCALAPPDATA%\Koma\cache` (imágenes y respuestas); actualizaciones descargadas en `%LOCALAPPDATA%\Koma\updates`.
+- **Migración desde AnimePlayer**: si `%APPDATA%\Koma` no existe y sí `%APPDATA%\AnimePlayer`, se mueve el directorio (y la caché) y se renombra `animeplayer.db` → `koma.db` (con sus `-wal`/`-shm`); si el movimiento fallara (p. ej. otra instancia con la base abierta), se sigue usando la carpeta antigua para no perder nada. La migración está cubierta por la prueba unitaria `migra_directorio_y_base_de_datos_heredados`.
 - Tablas: `settings`, `favorites`, `anime_state`, `episode_progress`, `metadata_cache`, `catalog_cache`, `provider_links`, `skip_times`, `skip_rules`, `migrations` (`PRAGMA user_version`; migraciones aditivas v1 y v2). Actualizar el catálogo nunca borra el progreso personal.
-- `ANIMEPLAYER_DATA_DIR` aísla datos y caché en una carpeta propia (perfiles de prueba); `ANIMEPLAYER_LOG` ajusta el filtro de `tracing`.
+- `KOMA_DATA_DIR` (o el alias `ANIMEPLAYER_DATA_DIR`) aísla datos y caché en una carpeta propia (perfiles de prueba); `KOMA_LOG` (o `ANIMEPLAYER_LOG`) ajusta el filtro de `tracing`.
 
 ## Proveedores de datos
 
@@ -129,24 +130,42 @@ Resolución de streams:
 - **Voe, Byse, StreamTape, UPNShare**: dependen de JavaScript/Cloudflare/anti-bot; se descartan como fuentes si no se obtiene un archivo multimedia directo. Nunca se pasa HTML/iframe a libmpv ni se elude DRM o controles de acceso.
 - Selección automática en segundo plano con preferencia de audio (SUB por defecto, DUB opcional), reintentos limitados, cambio de servidor ante error, renovación de enlaces caducados y conservación de la posición al cambiar de servidor.
 
+## Repositorio, actualizaciones e instalador
+
+- **Repositorio**: <https://github.com/aleedt6/Koma> (público).
+- **CI de releases** (`.github/workflows/release.yml`): al empujar una etiqueta `vX.Y.Z` (que debe coincidir con la versión de `Cargo.toml`) se ejecutan `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, se descarga libmpv con `scripts/fetch-libmpv.ps1`, se compila `cargo build --release --locked`, se firma si hay certificado configurado, se genera el instalador con Inno Setup (`installer/Koma.iss`) y el ZIP portable, se calculan las sumas SHA-256 y se publica la release con `gh release create`:
+  - `Koma-Setup-<versión>.exe` (instalador recomendado), `Koma-Setup-<versión>.exe.sha256`, `Koma-<versión>-portable.zip`, `Koma-<versión>.exe` y `SHA256SUMS.txt`.
+- **Instalador** (`installer/Koma.iss`, Inno Setup 6+): instalación **por usuario** (`%LOCALAPPDATA%\Programs\Koma`, sin UAC; si se ejecuta como administrador puede instalar en Archivos de programa), accesos directos en Inicio y opcionalmente en el escritorio, desinstalador y `AppMutex=KomaAppMutex` (la app mantiene ese mutex con nombre para que el instalador detecte una instancia abierta). Compilación local:
+  ```powershell
+  ISCC.exe installer\Koma.iss /DAppVersion=1.0.0 /DSourceDir=..\staging   # staging: Koma.exe + libmpv-2.dll
+  ```
+- **Actualización automática** (`src/services/update.rs`, sección «Actualizaciones» en Ajustes):
+  - Al iniciar (a los ~4 s, en segundo plano y sin bloquear) se consulta `https://api.github.com/repos/aleedt6/Koma/releases/latest`. Si hay una versión estable mayor que la instalada y publica `Koma-Setup-<versión>.exe` con su `.sha256`, se muestra un aviso discreto («Nueva versión X disponible · Ajustes › Actualizaciones»).
+  - En Ajustes › Actualizaciones se muestra la versión instalada y el estado; «Buscar actualizaciones» comprueba a mano (los errores solo se muestran en ese caso) e «Instalar actualización» descarga el instalador en streaming en `%LOCALAPPDATA%\Koma\updates`, **verifica el SHA-256 contra el archivo `.sha256` publicado** (si falta o no coincide, no se ejecuta nada), guarda progreso y ajustes, lanza el instalador en modo silencioso (`/VERYSILENT /SUPPRESSMSGBOXES /NORESTART`) y cierra la app; el instalador vuelve a abrir Koma al terminar. Las releases sin `.sha256` o sin instalador se rechazan.
+- **Firma de código** (`scripts/sign.ps1`): firma con `signtool.exe` (Authenticode, SHA-256, sello de tiempo RFC 3161). En CI se activa si existen los secretos `WINDOWS_CERT_PFX_BASE64` (`.pfx` en base64) y `WINDOWS_CERT_PASSWORD`; en local se usan `KOMA_PFX_PATH` / `CERT_PASS` o el parámetro `-PfxPath`. **Importante sobre SmartScreen**: el aviso de Windows solo desaparece con un certificado de firma de código emitido por una CA de confianza (OV/EV, con verificación de identidad y coste anual) y reputación acumulada; un certificado autofirmado sirve para probar el flujo de firma, pero no elimina el aviso en otros equipos. Con los secretos configurados, el pipeline firma `Koma.exe` y el instalador sin cambios de código.
+- **Publicar una versión**: actualizar `version` en `Cargo.toml`, confirmar (`git commit`), crear la etiqueta `vX.Y.Z` y empujarla (`git push origin vX.Y.Z`); el workflow construye y publica la release.
+
 ## Estructura del proyecto
 
 ```
+.github/workflows/        CI de releases (calidad, build, firma opcional, instalador, release)
+installer/Koma.iss        instalador de Inno Setup (por usuario, AppMutex, desinstalador)
+scripts/                  fetch-libmpv.ps1 (descarga libmpv) y sign.ps1 (firma Authenticode)
 src/
-  main.rs                 arranque de eframe, registro y tamaño de ventana
-  app.rs                  estado central, eventos, orquestación de reproductor, AniSkip y autoplay
+  main.rs                 arranque de eframe, registro, mutex de instancia y tamaño de ventana
+  app.rs                  estado central, eventos, orquestación de reproductor, AniSkip, autoplay y actualizaciones
   core/                   configuración persistida (incl. modos AniSkip), errores, eventos
   database/               SQLite (migraciones v1/v2, progreso, favoritos, cachés, skip_times/skip_rules)
   models/                 modelos de AnimeAV1/AniList/AniSkip y validación de intervalos
   providers/              clientes HTTP y parsers (animeav1, anilist, aniskip, streams)
-  services/               catálogo de Inicio, búsqueda, imágenes (LRU + disco), red, rutas, caché AniSkip
+  services/               catálogo de Inicio, búsqueda, imágenes (LRU + disco), red, rutas (con migración), caché AniSkip, update (actualizador GitHub)
   player/                 mpv.rs (FFI dinámico), renderer.rs (FBO + shader OpenGL), playback.rs (sesión)
   ui/                     theme, typography, icons, animations, paint, brand (marca Koma e icono)
     components/           botones, tarjetas, inputs, menús y popovers propios
     screens/              shell (navegación + ajustes modal), home, explore, detail, mylist, player
 assets/                   marca Koma (brand/, icons/koma*.png|ico), fuentes (Manrope, Inter, Noto Sans JP) e iconos Lucide con sus licencias
 tests/fixtures/           respuestas reales de AnimeAV1, AniList, AniSkip y embeds para pruebas sin red
-vendor/mpv/               libmpv-2.dll v0.42 + cabeceras
+vendor/mpv/               libmpv-2.dll + cabeceras (no versionado; scripts/fetch-libmpv.ps1)
 examples/                 herramientas de desarrollo (probe, mpv_probe, autopilot)
 skills/                   conocimiento de diseño adaptado a egui (ver skills/README.md)
 ```

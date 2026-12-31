@@ -1,8 +1,8 @@
 [package]
-name = "animeplayer"
+name = "koma"
 version = "1.0.0"
 edition = "2021"
-description = "AnimePlayer: aplicación nativa de escritorio para explorar y ver anime (Rust + egui + libmpv)"
+description = "Koma: aplicación nativa de escritorio para explorar y ver anime (Rust + egui + libmpv)"
 license = "MIT"
 build = "build.rs"
 

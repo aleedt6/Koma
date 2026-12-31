@@ -90,33 +90,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "animeplayer"
-version = "1.0.0"
-dependencies = [
- "async-trait",
- "directories",
- "eframe",
- "egui",
- "egui_glow",
- "glow",
- "image",
- "once_cell",
- "parking_lot 0.13.0",
- "reqwest",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2",
- "thiserror 2.0.28",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "url",
- "windows-sys 0.101.0",
- "winresource",
-]
-
-[[package]]
 name = "arrayvec"
 version = "0.7.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1455,6 +1428,33 @@ name = "khronos_api"
 version = "3.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
+
+[[package]]
+name = "koma"
+version = "1.0.0"
+dependencies = [
+ "async-trait",
+ "directories",
+ "eframe",
+ "egui",
+ "egui_glow",
+ "glow",
+ "image",
+ "once_cell",
+ "parking_lot 0.13.0",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.28",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "windows-sys 0.101.0",
+ "winresource",
+]
 
 [[package]]
 name = "kurbo"

@@ -1,7 +1,6 @@
 //! Marca de la aplicación **Koma**: nombre, logotipo (marca «K» bermellón + wordmark)
 //! e icono de ventana. Los PNG se generan a partir de `Koma.svg` y se embeben en el
-//! ejecutable; el nombre interno del paquete y de la carpeta de datos sigue siendo
-//! `animeplayer` por compatibilidad.
+//! ejecutable.
 
 use egui::{Color32, ColorImage, Context, IconData, TextureHandle, TextureOptions};
 

@@ -1,7 +1,7 @@
 //! Sonda manual de libmpv: carga una URL y muestra eventos/registro de mpv.
 //! Uso: cargo run --example mpv_probe -- <url> [clave=valor ...]
 
-use animeplayer::player::mpv::{Mpv, MpvEventKind};
+use koma::player::mpv::{Mpv, MpvEventKind};
 use std::time::{Duration, Instant};
 
 fn main() {

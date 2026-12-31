@@ -1,9 +1,9 @@
 //! Sonda manual de desarrollo: comprueba proveedores reales desde la línea de comandos.
 //! Uso: cargo run --example probe -- [detail|home|sources|resolve|search]
 
-use animeplayer::providers::{CatalogQuery, ProviderHub};
-use animeplayer::services::home::load_home;
-use animeplayer::services::network::HttpClient;
+use koma::providers::{CatalogQuery, ProviderHub};
+use koma::services::home::load_home;
+use koma::services::network::HttpClient;
 
 #[tokio::main]
 async fn main() {

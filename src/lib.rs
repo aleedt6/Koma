@@ -1,4 +1,4 @@
-//! AnimePlayer: aplicación nativa de escritorio para explorar y ver anime.
+//! Koma: aplicación nativa de escritorio para explorar y ver anime.
 //! Rust + egui/eframe (glow/OpenGL) + libmpv Render API + Tokio + SQLite.
 
 pub mod app;

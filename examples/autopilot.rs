@@ -2,12 +2,14 @@
 //! y guarda capturas internas de egui para la auditoría visual, sin inyectar entrada.
 //!
 //! Uso: cargo run --example autopilot
-//! Variables: ANIMEPLAYER_DATA_DIR (perfil aislado), ANIMEPLAYER_AUTO_OUT (carpeta de salida).
+//! Variables: `KOMA_DATA_DIR` (perfil aislado), `KOMA_AUTO_OUT` (carpeta de salida),
+//! `KOMA_AUTO_SCRIPT` (main | features | resume | layout), `KOMA_AUTO_SIZE`, `KOMA_AUTO_ZOOM`,
+//! `KOMA_AUTO_POS` y `KOMA_LOG`. Se aceptan los alias históricos `ANIMEPLAYER_*`.
 
-use animeplayer::app::{App, ExploreFilters, FilterKind, MyTab, PlayerMenu, Route, Tab, ToastKind};
-use animeplayer::core::config::SkipMode;
-use animeplayer::database::ProgressUpdate;
-use animeplayer::ui::icons;
+use koma::app::{App, ExploreFilters, FilterKind, MyTab, PlayerMenu, Route, Tab, ToastKind};
+use koma::core::config::SkipMode;
+use koma::database::ProgressUpdate;
+use koma::ui::icons;
 use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -51,10 +53,21 @@ fn save_shot(ctx: &egui::Context, out_dir: &Path, name: &'static str) {
     });
 }
 
+/// Variable de entorno del autopilot: `KOMA_AUTO_<NAME>` o, como alias histórico,
+/// `ANIMEPLAYER_AUTO_<NAME>`.
+fn auto_env(name: &str) -> Option<String> {
+    [
+        format!("KOMA_AUTO_{name}"),
+        format!("ANIMEPLAYER_AUTO_{name}"),
+    ]
+    .iter()
+    .find_map(|key| std::env::var(key).ok().filter(|v| !v.is_empty()))
+}
+
 fn main() -> eframe::Result<()> {
-    let out_dir = std::env::var("ANIMEPLAYER_AUTO_OUT")
+    let out_dir = auto_env("OUT")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| std::env::temp_dir().join("animeplayer-auto"));
+        .unwrap_or_else(|| std::env::temp_dir().join("koma-auto"));
     let _ = std::fs::create_dir_all(&out_dir);
     if let Ok(f) = OpenOptions::new()
         .create(true)
@@ -63,8 +76,14 @@ fn main() -> eframe::Result<()> {
         .open(out_dir.join("autopilot.log"))
     {
         let writer = Mutex::new(f);
-        let filter = tracing_subscriber::EnvFilter::try_from_env("ANIMEPLAYER_LOG")
-            .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+        let filter = ["KOMA_LOG", "ANIMEPLAYER_LOG"]
+            .iter()
+            .find_map(|key| {
+                std::env::var(key)
+                    .ok()
+                    .and_then(|v| tracing_subscriber::EnvFilter::try_new(v).ok())
+            })
+            .unwrap_or_else(|| tracing_subscriber::EnvFilter::new("info"));
         let _ = tracing_subscriber::fmt()
             .with_env_filter(filter)
             .with_ansi(false)
@@ -72,26 +91,22 @@ fn main() -> eframe::Result<()> {
             .try_init();
     }
 
-    let script = std::env::var("ANIMEPLAYER_AUTO_SCRIPT").unwrap_or_else(|_| "main".into());
-    let (win_w, win_h) = std::env::var("ANIMEPLAYER_AUTO_SIZE")
-        .ok()
+    let script = auto_env("SCRIPT").unwrap_or_else(|| "main".into());
+    let (win_w, win_h) = auto_env("SIZE")
         .and_then(|s| {
             let (w, h) = s.split_once('x')?;
             Some((w.parse::<f32>().ok()?, h.parse::<f32>().ok()?))
         })
         .unwrap_or((1440.0, 1000.0));
-    let zoom: f32 = std::env::var("ANIMEPLAYER_AUTO_ZOOM")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(1.0);
+    let zoom: f32 = auto_env("ZOOM").and_then(|s| s.parse().ok()).unwrap_or(1.0);
 
     // Posición opcional de la ventana (p. ej. `-1800,40` para usar el monitor secundario).
-    let pos: Option<[f32; 2]> = std::env::var("ANIMEPLAYER_AUTO_POS").ok().and_then(|s| {
+    let pos: Option<[f32; 2]> = auto_env("POS").and_then(|s| {
         let (x, y) = s.split_once(',')?;
         Some([x.trim().parse().ok()?, y.trim().parse().ok()?])
     });
 
-    let rt = animeplayer::app::init_runtime();
+    let rt = koma::app::init_runtime();
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Koma Autopilot")
         .with_inner_size([win_w, win_h])
@@ -476,7 +491,7 @@ fn playing_at_least(secs: f64) -> impl Fn(&App) -> bool {
             .map(|p| {
                 matches!(
                     p.session.state,
-                    animeplayer::player::playback::PlaybackState::Playing
+                    koma::player::playback::PlaybackState::Playing
                 ) && p.session.position >= secs
             })
             .unwrap_or(false)
@@ -565,7 +580,7 @@ fn build_features(steps: &mut Vec<Step>, out_dir: PathBuf) {
                         && (p.session.position >= p.session.duration - 11.4
                             || matches!(
                                 p.session.state,
-                                animeplayer::player::playback::PlaybackState::Ended
+                                koma::player::playback::PlaybackState::Ended
                             ))
                 })
                 .unwrap_or(false)
@@ -619,7 +634,7 @@ fn build_features(steps: &mut Vec<Step>, out_dir: PathBuf) {
                 .map(|p| {
                     matches!(
                         p.session.state,
-                        animeplayer::player::playback::PlaybackState::Ended
+                        koma::player::playback::PlaybackState::Ended
                     )
                 })
                 .unwrap_or(false)
@@ -713,7 +728,7 @@ fn build_features(steps: &mut Vec<Step>, out_dir: PathBuf) {
                         && (p.session.position >= p.session.duration - 5.6
                             || matches!(
                                 p.session.state,
-                                animeplayer::player::playback::PlaybackState::Ended
+                                koma::player::playback::PlaybackState::Ended
                             ))
                 })
                 .unwrap_or(false)
@@ -740,7 +755,7 @@ fn build_features(steps: &mut Vec<Step>, out_dir: PathBuf) {
                         && p.session.position >= 1.5
                         && matches!(
                             p.session.state,
-                            animeplayer::player::playback::PlaybackState::Playing
+                            koma::player::playback::PlaybackState::Playing
                         )
                 })
                 .unwrap_or(false)
@@ -883,7 +898,7 @@ fn build_layout(steps: &mut Vec<Step>, out_dir: PathBuf) {
                 .map(|p| {
                     matches!(
                         p.session.state,
-                        animeplayer::player::playback::PlaybackState::Playing
+                        koma::player::playback::PlaybackState::Playing
                     ) && p.session.position >= 1.0
                 })
                 .unwrap_or(false)
@@ -968,7 +983,7 @@ fn build_resume(steps: &mut Vec<Step>, out_dir: PathBuf) {
                     p.session.has_video
                         && matches!(
                             p.session.state,
-                            animeplayer::player::playback::PlaybackState::Playing
+                            koma::player::playback::PlaybackState::Playing
                         )
                         && p.session.position > 1.0
                 })

@@ -182,9 +182,13 @@ static LIB: OnceLock<Result<Arc<MpvLib>, String>> = OnceLock::new();
 
 fn dll_candidates() -> Vec<PathBuf> {
     let mut out = Vec::new();
-    if let Ok(p) = std::env::var("ANIMEPLAYER_MPV_DLL") {
-        if !p.is_empty() {
-            out.push(PathBuf::from(p));
+    // `KOMA_MPV_DLL` (o el histórico `ANIMEPLAYER_MPV_DLL`) fuerza una ruta concreta.
+    for var in ["KOMA_MPV_DLL", "ANIMEPLAYER_MPV_DLL"] {
+        if let Ok(p) = std::env::var(var) {
+            if !p.is_empty() {
+                out.push(PathBuf::from(p));
+                break;
+            }
         }
     }
     if let Ok(exe) = std::env::current_exe() {
