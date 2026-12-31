@@ -1,0 +1,143 @@
+name: Release
+
+# Publica una release de Koma al empujar una etiqueta `vX.Y.Z` (debe coincidir con la versión
+# de Cargo.toml). También se puede lanzar a mano desde Actions (workflow_dispatch).
+#
+# Firma de código opcional: si existen los secretos WINDOWS_CERT_PFX_BASE64 y
+# WINDOWS_CERT_PASSWORD (certificado de firma de código en .pfx codificado en base64 y su
+# contraseña), se firman Koma.exe y el instalador con Authenticode + sello de tiempo.
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    env:
+      HAS_SIGNING_CERT: ${{ secrets.WINDOWS_CERT_PFX_BASE64 != '' }}
+
+    steps:
+      - name: Descargar el código
+        uses: actions/checkout@v4
+
+      - name: Instalar Rust estable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Caché de Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Descargar libmpv (shinchiro/mpv-winbuild-cmake)
+        shell: pwsh
+        run: ./scripts/fetch-libmpv.ps1
+
+      - name: Calidad (fmt, clippy, tests)
+        shell: pwsh
+        run: |
+          cargo fmt -- --check
+          cargo clippy --all-targets -- -D warnings
+          cargo test
+
+      - name: Compilar release
+        shell: pwsh
+        run: cargo build --release --locked
+
+      - name: Determinar versión y etiqueta
+        shell: pwsh
+        run: |
+          $ver = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          if ("${{ github.ref_type }}" -eq "tag") { $tag = "${{ github.ref_name }}" } else { $tag = "v$ver" }
+          if ($tag -ne "v$ver") { throw "La etiqueta $tag no coincide con la versión de Cargo.toml (v$ver)." }
+          "APP_VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Koma $ver · etiqueta $tag"
+
+      - name: Preparar staging (Koma.exe + libmpv-2.dll)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force staging | Out-Null
+          Copy-Item target\release\koma.exe staging\Koma.exe -Force
+          Copy-Item vendor\mpv\libmpv-2.dll staging\libmpv-2.dll -Force
+          Get-ChildItem staging | Select-Object Name, Length
+
+      - name: Firmar Koma.exe (si hay certificado)
+        if: env.HAS_SIGNING_CERT == 'true'
+        shell: pwsh
+        env:
+          CERT_B64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+          CERT_PASS: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: ./scripts/sign.ps1 -Files staging\Koma.exe
+
+      - name: Construir instalador con Inno Setup
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { $iscc = "$env:ProgramFiles\Inno Setup 6\ISCC.exe" }
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          }
+          if (-not (Test-Path $iscc)) { throw "No se encontró ISCC.exe (Inno Setup)." }
+          New-Item -ItemType Directory -Force artifacts | Out-Null
+          & $iscc "installer\Koma.iss" "/DAppVersion=$env:APP_VERSION" "/DSourceDir=..\staging"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC falló con código $LASTEXITCODE." }
+          $setup = "artifacts\Koma-Setup-$env:APP_VERSION.exe"
+          if (-not (Test-Path $setup)) { throw "No se generó $setup." }
+          Get-ChildItem artifacts | Select-Object Name, Length
+
+      - name: Firmar instalador (si hay certificado)
+        if: env.HAS_SIGNING_CERT == 'true'
+        shell: pwsh
+        env:
+          CERT_B64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+          CERT_PASS: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: ./scripts/sign.ps1 -Files "artifacts\Koma-Setup-$env:APP_VERSION.exe"
+
+      - name: Empaquetar versión portable y sumas SHA-256
+        shell: pwsh
+        run: |
+          $ver = $env:APP_VERSION
+          $portable = "artifacts\Koma-$ver-portable.zip"
+          Compress-Archive -Path staging\Koma.exe, staging\libmpv-2.dll -DestinationPath $portable -CompressionLevel Optimal -Force
+          Copy-Item staging\Koma.exe "artifacts\Koma-$ver.exe" -Force
+
+          $setup = "artifacts\Koma-Setup-$ver.exe"
+          $setupHash = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
+          # Archivo que consume el actualizador automático: "<sha256>  <nombre>".
+          "$setupHash  Koma-Setup-$ver.exe" | Out-File -FilePath "$setup.sha256" -Encoding ascii -NoNewline
+
+          $lines = @()
+          foreach ($f in @($setup, $portable, "artifacts\Koma-$ver.exe")) {
+            $h = (Get-FileHash $f -Algorithm SHA256).Hash.ToLower()
+            $lines += "$h  $(Split-Path $f -Leaf)"
+          }
+          $lines | Out-File -FilePath "artifacts\SHA256SUMS.txt" -Encoding ascii
+          Get-Content "artifacts\SHA256SUMS.txt"
+
+      - name: Publicar release en GitHub
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ver = $env:APP_VERSION
+          $tag = $env:RELEASE_TAG
+          $notes = @"
+          ## Koma $ver
+
+          - **Instalador recomendado**: ``Koma-Setup-$ver.exe`` (instalación por usuario, sin permisos de administrador; crea accesos directos y el desinstalador).
+          - **Portable**: ``Koma-$ver-portable.zip`` (``Koma.exe`` + ``libmpv-2.dll``).
+          - **Actualización automática**: la app instalada comprueba esta release al iniciar y ofrece instalarla verificando su SHA-256.
+          - Sumas de verificación en ``SHA256SUMS.txt``.
+
+          Requisitos: Windows 10/11 x64 con OpenGL 3.3.
+          "@
+          $notes | Out-File -FilePath release-notes.md -Encoding utf8
+          gh release create $tag (Get-ChildItem artifacts -File | ForEach-Object { $_.FullName }) `
+            --title "Koma $ver" --notes-file release-notes.md --latest

@@ -1,0 +1,230 @@
+# Koma
+
+**Koma** es una aplicación nativa de escritorio para Windows x64 (Rust + `egui`/`eframe`/`glow` + `libmpv` vía Render API) para explorar un catálogo real de anime, consultar fichas, elegir episodios, reproducirlos dentro de la misma ventana y continuar desde donde se dejó. Toda la interfaz está en español.
+
+> El paquete Rust, la carpeta de datos (`%APPDATA%\AnimePlayer`) y las variables de entorno (`ANIMEPLAYER_*`) conservan el nombre interno histórico `animeplayer` para no perder los datos de usuario existentes; el nombre visible, el ejecutable (`Koma.exe`), la barra de título, la marca y el icono son **Koma** (marca «K» bermellón `#FA5B48` + wordmark, a partir de `Koma.svg`).
+
+> Las reglas arquitectónicas y visuales permanentes están en [`AGENTS.md`](AGENTS.md). Este documento describe cómo compilar, ejecutar, empaquetar y qué se ha verificado realmente.
+
+## Stack
+
+- **Rust estable** (MSVC, probado con 1.101), edición 2021.
+- **Interfaz**: `egui` 0.38 + `eframe` 0.38 (backend `glow`, OpenGL 3.3). Todo el dibujo es propio (sin WebView, sin HTML/CSS/JS, sin Electron/Tauri, sin servidores locales ni navegadores).
+- **Vídeo**: `libmpv` (v0.42, `libmpv-2.dll`) por la Render API (`mpv_render_context_render` + `MPV_RENDER_PARAM_OPENGL_FBO`) en un FBO propio compuesto con un `PaintCallback`; los fotogramas nunca pasan por la CPU.
+- **Red/async**: Tokio + Reqwest (cliente HTTP/2 reutilizado), `serde`/`serde_json`.
+- **Persistencia**: SQLite (`rusqlite` bundled, `PRAGMA user_version` = 2).
+- **Otros**: `image` (decodificación y reducción de carátulas), `tracing` (registro), `windows-sys` (carga dinámica de la DLL y DPI).
+
+## Requisitos
+
+- Windows 10/11 x64 con OpenGL 3.3 (GPU o controlador compatible).
+- Rust estable con toolchain `x86_64-pc-windows-msvc`.
+- `vendor/mpv/libmpv-2.dll` (incluido en el repositorio para desarrollo). En una distribución basta copiar la DLL junto a `Koma.exe`.
+
+## Compilar y ejecutar
+
+```powershell
+cargo build --release
+.\target\release\koma.exe
+```
+
+En desarrollo también funciona `cargo run --release`: la DLL se busca en `ANIMEPLAYER_MPV_DLL`, junto al ejecutable, en `mpv\` junto al ejecutable, en `vendor\mpv\` (raíz del proyecto) y en el directorio de trabajo.
+
+### Distribución (`dist/`)
+
+```powershell
+cargo build --release
+New-Item -ItemType Directory -Force dist | Out-Null
+Copy-Item target\release\koma.exe dist\Koma.exe
+Copy-Item vendor\mpv\libmpv-2.dll dist\
+dist\Koma.exe
+```
+
+`dist/` contiene un único ejecutable (`Koma.exe`, con icono propio incrustado y recursos embebidos: marca, fuentes, iconos Lucide y el código de la interfaz) más `libmpv-2.dll`. No necesita instalador ni archivos adicionales.
+
+## Qué hace la aplicación
+
+### Áreas
+
+- **Inicio**: héroe cinematográfico integrado con el fondo, «Continuar viendo» (si hay progreso), «Últimos episodios», «En emisión», «Populares» y «Mejor valorados» (filas con animación de carga, sin duplicados entre filas).
+- **Explorar**: búsqueda con debounce, respaldo de búsqueda por títulos alternativos (AniList) cuando el catálogo no encuentra nada, filtros por género, año, estado, tipo y orden en menús propios, cuadrícula virtualizada y paginación (el catálogo sin filtros está limitado a 1000 resultados/50 páginas por la API de origen).
+- **Ficha**: banner panorámico, portada superpuesta, sinopsis con «Leer más» (recorte medido), selector de temporada cuando AniList valida secuelas/precuelas, y lista de episodios virtualizada (preparada para 1000+ episodios) con estado visto/en progreso.
+- **Mi lista**: pestañas «Guardados», «En progreso» y «Finalizados».
+- **Reproductor**: vídeo a pantalla completa de la ventana (con soporte de pantalla completa real), controles propios, AniSkip, transición al siguiente episodio, volumen con rueda y OSD.
+- **Ajustes** (icono discreto en la navegación): Movimiento reducido, Reproducción automática, Audio preferido (Sub/Dub), Servidor preferido, AniSkip por tipo (Manual / Automático / Desactivado para openings, endings y recapitulaciones), Decodificación por hardware, Caché de imágenes en memoria, Descargas simultáneas y limpieza de caché local.
+
+### Reproductor: atajos
+
+| Entrada | Acción |
+|---|---|
+| Espacio / clic simple | Reproducir / pausar |
+| F / doble clic | Pantalla completa |
+| Escape | Cierra el menú; si no, sale de pantalla completa |
+| M | Silenciar / reactivar |
+| ← / → | Retroceder / avanzar 5 s (con indicador temporal) |
+| ↑ / ↓ | Volumen ±5 % (con OSD) |
+| Rueda del ratón | Volumen ±5 % por muesca (0–100 %; `Point` de alta precisión acumula 40 pt por paso) |
+| N / P | Episodio siguiente / anterior |
+| C | Subtítulos (con indicador) |
+| S | Saltar el contenido AniSkip activo (opening / ending / resumen) |
+| F12 | Guardar captura interna de la ventana en `%APPDATA%\AnimePlayer\screenshots\` |
+
+Los atajos se ignoran si hay un campo de texto enfocado y no revelan los controles cuando solo muestran un OSD (volumen, subtítulos, saltos). Los controles se ocultan a los ~2,5 s de inactividad y permanecen visibles si el puntero está sobre ellos o hay un menú abierto.
+
+### AniSkip
+
+- Fuente: **AniSkip v2** (`/v2/skip-times/{malId}/{episodio}` y `/v2/relation-rules/{malId}` para redirigir la numeración entre temporadas). `animeId` = MAL id validado por AniList; si no hay MAL id o tiempos reales, no se muestra nada.
+- Los intervalos se validan contra la duración real del vídeo (se descartan no finitos, invertidos, menores de 2 s, fuera del episodio o con final > duración + 5 s; los finales ligeramente posteriores se recortan) y se deduplican.
+- Caché en SQLite: `skip_times` (7 días) y `skip_rules` (30 días).
+- La consulta es asíncrona tras cargar el vídeo (nunca bloquea el arranque), se cancela al cambiar de episodio y su ausencia o fallo no muestra errores.
+- Modos por tipo, persistidos en `settings`: **Manual** (por defecto: botón flotante durante todo el intervalo), **Automático** (salta al entrar en el intervalo; si el reproductor está en pausa ofrece el botón) y **Desactivado**.
+- El botón flotante «Saltar opening / ending / resumen» está abajo a la derecha, es visible aunque los controles estén ocultos, se coloca encima de la tarjeta de siguiente episodio si coinciden y conserva el estado pausa/reproducción (solo hace `seek`).
+- Sin saltos duplicados: un intervalo ya saltado no se vuelve a saltar solo; si el usuario retrocede manualmente tras un salto automático, ese intervalo queda suprimido hasta cambiar de episodio.
+
+### Siguiente episodio y reproducción automática
+
+- En los últimos 15 s, con autoplay activo y siguiente episodio disponible, aparece una tarjeta compacta abajo a la derecha («Siguiente episodio», número, cuenta atrás, «Reproducir ahora» y cancelar). La cuenta atrás se detiene con la pausa y se oculta al retroceder fuera del tramo.
+- Cancelar se respeta durante el resto del episodio; al terminar se muestra «Fin del episodio» con «Siguiente episodio», «Volver a ver» y «Volver».
+- Se precargan solo los embeds (metadatos) del siguiente episodio, nunca el vídeo.
+- El fin real se detecta con `MPV_EVENT_END_FILE` (motivo EOF) validando que la posición no sea muy anterior a la duración; un EOF prematuro se trata como fallo de servidor (cambio de servidor/reintento). Eventos STOP, errores o cambios manuales no cuentan como fin.
+- Al avanzar se conservan pantalla completa, volumen, silencio, velocidad, pista de audio, subtítulos y servidor preferido. Si no hay siguiente episodio no se inicia otro anime.
+
+### Volumen y OSD
+
+- Rueda del ratón sobre toda el área de reproducción: ±5 % por muesca (0–100 %). Las muescas `Line` producen exactamente un paso; los dispositivos de alta precisión (`Point`) acumulan hasta 40 pt por paso. No se captura con menús o paneles abiertos.
+- Subir el volumen estando en silencio restaura el audio; bajarlo no lo silencia.
+- El volumen se sincroniza entre rueda, deslizador, teclado, botón de silencio, mpv y SQLite (y se conserva entre episodios y reinicios).
+- OSD único de volumen: icono según nivel/silencio, barra horizontal en color de acento con transición suave y porcentaje alineado a la derecha, en una píldora oscura translúcida; aparece con suavidad, reinicia su temporizador con cada cambio y desaparece ~1 s después **sin mostrar los controles**.
+
+### Diseño y movimiento
+
+- Identidad **Koma**: marca «K» bermellón (`#FA5B48`, rasterizada de `Koma.svg` a `assets/brand/koma-mark-*.png`) y wordmark «Koma» en Manrope ExtraBold junto a ella en la navegación; icono de ventana (`assets/icons/koma-256.png`) e icono del ejecutable (`assets/icons/koma.ico`, incrustado con `winresource`). `src/ui/brand.rs` centraliza el nombre, la textura de la marca y el icono.
+- Identidad grafito cálido + Bermellón japonés (`#E8563F`); todos los colores viven en `src/ui/theme.rs`.
+- Tipografía: Manrope (títulos), Inter (cuerpo) y Noto Sans JP como fallback final para kanji, hiragana y katakana (los títulos japoneses se ven correctamente).
+- Iconos Lucide vectoriales; `icons::paint` centra ópticamente la tinta real del glifo sobre el punto pedido (probado por prueba unitaria para todos los iconos usados y varios tamaños).
+- Animaciones basadas en tiempo, interrumpibles y con opción «Movimiento reducido» (duración 0).
+- Tiempos y porcentajes usan anchos reservados para evitar saltos de layout.
+- El chrome del reproductor usa degradados de protección y el token `TEXT_ON_MEDIA_SECONDARY` para mantener contraste ≥ 4.5:1 incluso sobre fotogramas blancos.
+
+### Persistencia
+
+- Directorio de datos: `%APPDATA%\AnimePlayer` (base de datos `animeplayer.db`, `logs\animeplayer.log`, `screenshots\`).
+- Caché reconstruible: `%LOCALAPPDATA%\AnimePlayer\cache` (imágenes y respuestas).
+- Tablas: `settings`, `favorites`, `anime_state`, `episode_progress`, `metadata_cache`, `catalog_cache`, `provider_links`, `skip_times`, `skip_rules`, `migrations` (`PRAGMA user_version`; migraciones aditivas v1 y v2). Actualizar el catálogo nunca borra el progreso personal.
+- `ANIMEPLAYER_DATA_DIR` aísla datos y caché en una carpeta propia (perfiles de prueba); `ANIMEPLAYER_LOG` ajusta el filtro de `tracing`.
+
+## Proveedores de datos
+
+| Uso | Proveedor | Notas |
+|---|---|---|
+| Catálogo, búsqueda, filtros, ficha, episodios, últimos episodios | API no oficial de AnimeAV1 (`https://animeav1.ahmedrangel.com/api`) | Verificado el 2026-12-31. Búsqueda/filtros vía `/search/by-url?url=<catálogo>`, ficha `/anime/{slug}`, fuentes `/anime/{slug}/{episodio}`, últimos `/list/latest-episodes`. |
+| Metadatos complementarios (banner, títulos, géneros, nota, estudio, relación de temporadas, MAL id) | AniList GraphQL (`https://graphql.anilist.co`) | Asociado por `idMal` y validado por título normalizado/títulos alternativos, año, formato y número de episodios; si la coincidencia es ambigua se conservan solo los datos de AnimeAV1. |
+| Tiempos de salto | AniSkip v2 (`https://api.aniskip.com`) | Solo con MAL id y duración reales; nunca se inventan tiempos. |
+| Streams | Zilla (HLS), MP4Upload, YourUpload | Ver abajo. |
+
+Resolución de streams:
+
+- **MP4Upload** y **YourUpload**: se extrae la URL `.mp4` directa de la página del embed (sin ejecutar JavaScript).
+- **HLS (Zilla)**: se deriva el `.m3u8` y se comprueba la disponibilidad del primer segmento. En el entorno verificado (2026-12-31) los segmentos responden 403 de Cloudflare sin navegador, por lo que la sonda lo descarta y se usa otro servidor; si el HLS es accesible se reproduce con normalidad (requiere `Referer`/`Origin`/UA de navegador).
+- **Voe, Byse, StreamTape, UPNShare**: dependen de JavaScript/Cloudflare/anti-bot; se descartan como fuentes si no se obtiene un archivo multimedia directo. Nunca se pasa HTML/iframe a libmpv ni se elude DRM o controles de acceso.
+- Selección automática en segundo plano con preferencia de audio (SUB por defecto, DUB opcional), reintentos limitados, cambio de servidor ante error, renovación de enlaces caducados y conservación de la posición al cambiar de servidor.
+
+## Estructura del proyecto
+
+```
+src/
+  main.rs                 arranque de eframe, registro y tamaño de ventana
+  app.rs                  estado central, eventos, orquestación de reproductor, AniSkip y autoplay
+  core/                   configuración persistida (incl. modos AniSkip), errores, eventos
+  database/               SQLite (migraciones v1/v2, progreso, favoritos, cachés, skip_times/skip_rules)
+  models/                 modelos de AnimeAV1/AniList/AniSkip y validación de intervalos
+  providers/              clientes HTTP y parsers (animeav1, anilist, aniskip, streams)
+  services/               catálogo de Inicio, búsqueda, imágenes (LRU + disco), red, rutas, caché AniSkip
+  player/                 mpv.rs (FFI dinámico), renderer.rs (FBO + shader OpenGL), playback.rs (sesión)
+  ui/                     theme, typography, icons, animations, paint, brand (marca Koma e icono)
+    components/           botones, tarjetas, inputs, menús y popovers propios
+    screens/              shell (navegación + ajustes modal), home, explore, detail, mylist, player
+assets/                   marca Koma (brand/, icons/koma*.png|ico), fuentes (Manrope, Inter, Noto Sans JP) e iconos Lucide con sus licencias
+tests/fixtures/           respuestas reales de AnimeAV1, AniList, AniSkip y embeds para pruebas sin red
+vendor/mpv/               libmpv-2.dll v0.42 + cabeceras
+examples/                 herramientas de desarrollo (probe, mpv_probe, autopilot)
+skills/                   conocimiento de diseño adaptado a egui (ver skills/README.md)
+```
+
+## Verificación
+
+### Comandos (ejecutados el 2026-12-31, build final)
+
+| Comando | Resultado |
+|---|---|
+| `cargo fmt` / `cargo fmt -- --check` | Correcto, sin cambios pendientes. |
+| `cargo check` y `cargo check --all-targets` | Correcto, 0 errores y 0 avisos. |
+| `cargo clippy --all-targets -- -D warnings` | Correcto, 0 avisos. |
+| `cargo test` | **70 pruebas superadas, 0 fallidas** (unidad de la librería; 0 en el binario; 0 doc-tests). Usan fixtures reales de AnimeAV1, AniList, AniSkip y embeds; no requieren red. |
+| `cargo build --release` | Correcto (~35–42 s con LTO). `target\release\koma.exe` ≈ 27,7 MB, con icono Koma incrustado (verificado con `ExtractAssociatedIcon`). |
+| Empaquetado `dist\` | `dist\Koma.exe` + `dist\libmpv-2.dll` (v0.42.0, 121,6 MB). |
+| Prueba de humo del release | `dist\Koma.exe` arranca con su propia DLL desde una carpeta aislada: el registro muestra «Koma 0.1.0 iniciando…» y «Koma listo: sección inicial Home, motor libmpv: creado». |
+
+Pruebas unitarias destacadas: validación y deduplicación de intervalos AniSkip, reglas de relación entre temporadas, parseo de respuestas reales, caché SQLite con TTL, migraciones idempotentes, modos de salto en configuración, ordenación/validación de proveedores y streams, similitud y validación de metadatos, curvas de animación, formato de tiempo, centrado óptico de los 25 iconos usados en tamaños 14/18/24 px, conversión de rueda a pasos de volumen (una muesca `Line` = un paso; `Point` acumula 40 pt por paso; gesto grande = pasos exactos sin multiplicar), centrado vertical del placeholder y del icono del campo de búsqueda, centrado por línea de `wrapped_text_centered`, interactividad del modal de Ajustes (interruptor + desplegable con su popup por encima del modal y selección de una opción), y respuesta de `slider_in_rect` a un clic simple (50 % del ancho → valor 50 y `clicked()`).
+
+### Pruebas de aceptación y auditoría visual
+
+Recorrido automatizado de extremo a extremo con `examples/autopilot.rs` (build de depuración, red real, SQLite real, libmpv real y capturas internas de egui; sin inyectar entrada). Capturas y registros en `%TEMP%\opencode\shots\`.
+
+1. **Catálogo y navegación** — Inicio (héroe, «Últimos episodios», «En emisión», «Populares», «Mejor valorados»), Explorar (catálogo, búsqueda «attack on titan» con respaldo de títulos alternativos → 16 resultados, filtros, estados vacíos), Ficha de *Sousou no Frieren* (banner, portada, sinopsis con «Leer más», selector de temporada, episodios) y Mi lista (Guardados / En progreso / Finalizados y estado vacío). Correcto.
+2. **Reproducción real** — MP4Upload (SUB) AV1/AAC 1920×1080 pintado por libmpv en FBO OpenGL dentro de la ventana; pausa/reanudación, barra de progreso, menú de configuración del reproductor abierto por encima de su botón y sin recortes, pantalla completa y vuelta. Correcto.
+3. **AniSkip (datos reales de Frieren, ep. 1–3)**:
+   - Manual: botón flotante «Saltar opening» visible con los controles ocultos; salto manual registrado 5,6 s → 93,2 s. En el tramo final, botón «Saltar ending» apilado encima de la tarjeta de siguiente episodio; salto manual 1549,9 s → 1559,9 s.
+   - Automático: opening del ep. 2 saltado solo 6,6 s → 96,6 s; retroceso manual a 25 s sin volver a saltar (la reproducción sigue dentro del intervalo, sin línea de salto nuevo); opening del ep. 3 saltado solo 1,4 s → 91,3 s.
+   - Modos por tipo guardados y reflejados en Ajustes (Openings: Automático, Endings: Desactivado, Recapitulaciones: Manual).
+4. **Siguiente episodio y fin real** — Tarjeta «Siguiente episodio» con número y cuenta atrás («Comienza en 11 s», «Comienza en 6 s») y «Reproducir ahora»; cancelar la oculta y se respeta al llegar al final; con autoplay cancelado, tras el EOF real se muestra «Fin del episodio» (Siguiente episodio / Volver a ver / Volver) sin iniciar otro anime; con autoplay activo, el EOF real del ep. 2 carga el ep. 3 en la misma ventana (registro: «cargando stream MP4Upload (SUB) …», «vídeo listo: 1920x1080»). Correcto.
+5. **Volumen y OSD** — OSD de volumen al 70 % (icono `volume-2`) y al 35 % silenciado (icono `volume-x`): píldora oscura translúcida, barra en color de acento, porcentaje alineado a la derecha y controles del reproductor ocultos. Correcto.
+6. **Persistencia y reanudación entre reinicios** — Con el mismo perfil: Inicio muestra «Continuar viendo» (Frieren, «Episodio 3 · 22:20 restantes»); la ficha muestra «Continuar · Episodio 3», episodios 1 y 2 como «Visto» y el ep. 3 en «2:10 / 24:30»; al continuar, el registro indica «cargando stream … (inicio 130.0s)» y el reproductor muestra el fotograma real pausado en «2:10 / 24:30». Correcto.
+7. **Matriz de tamaños y escalado** (6 capturas por variante: Inicio, Explorar, Ficha, Ajustes, Reproductor y Mi lista; todas las variantes con `exit=0`, 6/6 capturas y sin timeouts). Las correcciones posteriores (puntos 9–12) son independientes del tamaño y se re-verificaron a 1280×720 (7 capturas, `shots/koma_layout/`, incluida `L4_settings` con el modal de Ajustes rediseñado y `L7_explore_empty`) y con pruebas unitarias, sin repetir la matriz completa:
+
+   | Variante | Ventana física | Lógicos | Resultado |
+   |---|---|---|---|
+   | 1280×720 | 1280×720 | 1280×720 | Sin recortes; Ajustes con scroll interno; 6 columnas en Explorar. |
+   | 1366×768 | 1366×768 | 1366×768 | Sin recortes; 7 columnas. |
+   | 1600×900 | 1600×900 | 1600×900 | Sin recortes; 8 columnas. |
+   | 1920×1080 | 1920×1080 | 1920×1080 | Sin recortes; 9 columnas. |
+   | 2400×1300 | 2400×1300 | 2400×1300 | Contenido centrado a ancho máximo; héroe y banner a sangre. |
+   | 1080p al 150 % | 1920×1080 | 1280×720 | Nítido, sin recortes. |
+   | 1440p al 125 % | 2560×1440 | 2048×1152 | Nítido, sin recortes; Ajustes completo. |
+   | 1440p al 200 % | 2560×1440 | 1280×720 | Equivalente lógico a 4K al 200 %; nítido, sin recortes. |
+
+8. **Contraste y centrado óptico** — El chrome del reproductor (subtítulo «Episodio 1 de 28», tiempo total «/ 25:59» y pista de progreso) se comprobó sobre un fotograma completamente blanco en 1280×720, 1366×768, 1080p@150 % y 1440p@200 %; tras reforzar los degradados y usar `TEXT_ON_MEDIA_SECONDARY` es legible en todos. El botón de reproducción circular, el icono del botón AniSkip y la fila de controles se revisaron ampliados; el centrado de tinta de todos los iconos está además cubierto por prueba unitaria.
+9. **Centrado de estados vacíos y campo de búsqueda (corrección posterior a la primera prueba real)** — Se corrigieron dos desalineaciones detectadas al usar la app:
+   - El texto descriptivo de los estados vacíos/de error estaba alineado a la izquierda dentro de su caja (Mi lista, Explorar sin resultados, y errores de Inicio/Explorar/Ficha) y el botón quedaba desplazado a la izquierda. Ahora el texto se centra por línea con `components::wrapped_text_centered` y los botones se colocan en un contenedor `top_down(Align::Center)`; en Explorar la fila de botones usa los anchos reales medidos con `Button::measure`. Verificado en las capturas `L6_mylist.png` y `L7_explore_empty.png` (1280×720): icono, título, descripción y botón comparten el mismo eje central.
+   - En el campo de búsqueda, el placeholder y el texto escrito quedaban pegados al borde superior mientras el icono estaba centrado (en egui 0.38, `.frame(Frame::NONE)` hacía que se ignorara `.margin(...)`). Ahora el margen interior va dentro del propio `Frame` y el campo usa `min_size` con la altura completa; el placeholder, el texto escrito (capturas `L2_explore.png` y `L7_explore_empty.png`, ampliadas al 300 %) y el icono comparten el eje vertical del campo. Cubierto por la prueba unitaria `campo_de_busqueda_centra_texto_e_icono`.
+10. **Ajustes utilizables (corrección tras la prueba real)** — Con el modal abierto no se podía seleccionar nada en los desplegables y la barra de scroll se superponía a los controles:
+    - **Desplegables ocultos**: el modal estaba en `Order::Tooltip` y los popups de `ComboBox` (egui) se dibujan en `Order::Foreground`, por debajo del modal; al pulsar «Servidor preferido», «Caché de imágenes en memoria» o «Descargas simultáneas» la lista se abría detrás y no se veía ni se podía elegir. Ahora el modal usa `Order::Foreground` (creado después del fondo atenuado), de modo que los popups se apilan por encima. Verificado con ratón real sobre `dist\Koma.exe` (ventana en el monitor secundario LG): clic en el desplegable → aparece sobre el modal con «Automático / HLS / MP4Upload / YourUpload» → clic en «YourUpload» → el combo muestra la opción y se persiste en SQLite (`"preferred_server":"YourUpload"`). Cubierto por la prueba unitaria `modal_de_ajustes_permite_toggles_y_desplegables`.
+    - **Scrollbar superpuesta**: el cuerpo del modal se ajustó a 564 px dentro de un área de scroll de 580 px, dejando una franja de 16 px a la derecha donde flota la barra sin tapar textos ni controles; la cabecera («Ajustes» + ✕) y el pie («Koma 0.1.0», versión de libmpv y «Listo») quedan fijos y solo se desplaza el cuerpo. Verificado a 1440×900 y 1280×720 (capturas `koma-probe8` y `koma_layout/L4_settings.png`): rueda del ratón sobre el cuerpo → aparece el contenido inferior («Datos», «Caché local», «Limpiar caché») y el pie sigue visible.
+11. **Búsqueda con un clic en la barra de progreso (corrección tras la prueba real)** — Antes solo se hacía `seek` al arrastrar y soltar (`drag_stopped`): un clic simple en un minuto concreto actualizaba el valor del deslizador pero no movía la reproducción, por lo que había que mantener pulsado y arrastrar. Ahora `view_player` también hace `seek_absolute` con `response.clicked()`. Verificado con ratón real sobre `dist\Koma.exe` (One Piece ep. 1, 25:00): clic en el centro de la barra → salto a 12:31 / 25:00, barra al 50 %, burbuja «12:30» y fotograma actualizado (captura `koma-seek2/captura-001.png`). Cubierto por la prueba unitaria `slider_responde_a_un_clic_simple`.
+12. **Marca Koma** — Navegación con la marca «K» (`#FA5B48`, rasterizada de `Koma.svg`) + wordmark «Koma»; título de ventana «Koma»; icono de ventana e icono del ejecutable (extraído con `ExtractAssociatedIcon` y comparado visualmente); pie de Ajustes «Koma 0.1.0». Verificado en las capturas del autopilot (`shots/koma_layout/`) a 1280×720 y en las capturas internas del release (`koma-probe*`).
+
+### Pruebas no ejecutadas (o no verificables en este entorno)
+
+- **Teclado físico, touchpad y botón de silencio reales**: no se pulsaron teclas físicas ni gestos de touchpad en esta pasada; los atajos están implementados y el autopilot ejercita las acciones equivalentes por código. Sí se usó **ratón real** (clics y rueda inyectados con `mouse_event` sobre el release en el monitor secundario LG) para los puntos 10 y 11. La restauración del audio al subir volumen estando en silencio está implementada en `PlayerSession::set_volume` y revisada por código, pero no se comprobó con audio audible (el autopilot se ejecuta silenciado).
+- **Menú de configuración del reproductor con clics reales** (velocidad, pista de audio, subtítulos, servidor): verificado visualmente que se abre por encima de su botón, sin clic real sobre cada opción en esta pasada.
+- **Reproducción de un episodio completo en tiempo real** (24–26 min): no realizada; el EOF real se verificó saltando cerca del final con `MPV_EVENT_END_FILE` en los episodios 1 y 2.
+- **Pantalla 4K nativa (3840×2160)**: el entorno dispone de 2560×1440 y 1920×1080; el caso 4K al 200 % (1280×720 lógicos) se cubrió con zoom 2.0 sobre 2560×1440.
+- **Ventana lógica 2560×1440 a 1:1**: Windows limitó la ventana a 1920×1009 al pedirla en este monitor; se validó 2400×1300 a 1:1 y 2048×1152 lógicos con zoom 1.25.
+- **HLS (Zilla) como fuente reproducible**: en este entorno los segmentos responden 403 de Cloudflare sin navegador, por lo que la sonda lo descarta correctamente; no se reprodujo vídeo HLS.
+- **Otros servidores y audio doblado**: la reproducción verificada usó MP4Upload SUB; YourUpload, HLS y DUB se listan como candidatos y comparten el mismo flujo de resolución, pero no se reprodujeron en esta pasada.
+- **Subtítulos ASS/SSA/SRT y pistas múltiples de audio**: el episodio verificado no incluía pistas de subtítulos; el menú muestra «Este episodio no incluye pistas de subtítulos» y la selección de pistas está implementada sobre propiedades de mpv, sin prueba con un archivo que las contenga.
+- **Pausa real de la cuenta atrás al pausar el vídeo**: la lógica usa la posición real de reproducción (que se detiene al pausar), pero no se añadió un paso específico que pause durante los últimos 15 s y capture la tarjeta congelada.
+
+## Limitaciones conocidas
+
+- El catálogo sin filtros de AnimeAV1 está limitado a 1000 resultados / 50 páginas; la paginación se detiene en ese límite.
+- HLS (Zilla) y los embeds que exigen JavaScript/anti-bot pueden no estar disponibles según el servidor; el reproductor cambia de servidor automáticamente y muestra el selector cuando hay más de una fuente real.
+- La reproducción depende de que los proveedores externos sigan operativos; no hay catálogo local.
+- Solo Windows x64 (la carga de `libmpv-2.dll` y el escalado DPI usan APIs de Windows).
+
+## Licencias de terceros
+
+- **Manrope**, **Inter** y **Noto Sans JP**: SIL Open Font License 1.1 (`assets/fonts/*-OFL.txt`).
+- **Lucide Icons**: ISC (`assets/icons/Lucide-LICENSE.txt`).
+- **libmpv / mpv** (`vendor/mpv/libmpv-2.dll`): mpv es GPLv2+ (la DLL distribuida por el proyecto mpv se ofrece bajo GPLv2+ / LGPLv2.1+ según build); consulte la licencia de mpv antes de redistribuir.
+- Resto de dependencias Rust: ver `Cargo.lock` y sus licencias en crates.io.

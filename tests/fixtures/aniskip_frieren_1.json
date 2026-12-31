@@ -1,0 +1,1 @@
+{"found":true,"results":[{"interval":{"startTime":3.221,"endTime":93.221},"skipType":"op","skipId":"c2cacbe5-4247-4ed7-bb64-28e780daf975","episodeLength":1559.949},{"interval":{"startTime":1460,"endTime":1560},"skipType":"ed","skipId":"7b24385f-1a09-4347-852a-1520e5fe9e8d","episodeLength":1561}],"message":"Successfully found skip times","statusCode":200}

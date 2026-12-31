@@ -1,0 +1,15 @@
+# Artefactos de compilación
+/target/
+/dist/
+/artifacts/
+/staging/
+
+# libmpv (123 MB, por encima del límite de GitHub): se descarga con scripts/fetch-libmpv.ps1
+/vendor/
+
+# Varios
+*.pdb
+*.log
+.env
+Thumbs.db
+Desktop.ini
