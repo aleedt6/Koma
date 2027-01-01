@@ -50,7 +50,7 @@ impl App {
                 ui.add_space((1.0 - appear) * 8.0);
                 if let Some(hero) = &data.hero {
                     let hero = hero.clone();
-                    self.home_hero(ui, &hero, width, now, appear);
+                    self.home_hero(ui, &hero, width, appear);
                 }
                 ui.add_space(26.0);
 
@@ -86,29 +86,21 @@ impl App {
                 for row in &data.rows {
                     let items = row.items.clone();
                     let kind = row.kind;
-                    let (title, preset) = match kind {
-                        RowKind::Airing => (
-                            "En emisión",
-                            Some(ExploreFilters {
-                                status: "emision".into(),
-                                order: "popular".into(),
-                                ..Default::default()
-                            }),
-                        ),
-                        RowKind::Popular => (
-                            "Populares",
-                            Some(ExploreFilters {
-                                order: "popular".into(),
-                                ..Default::default()
-                            }),
-                        ),
-                        RowKind::TopRated => (
-                            "Mejor valorados",
-                            Some(ExploreFilters {
-                                order: "score".into(),
-                                ..Default::default()
-                            }),
-                        ),
+                    let title = kind.title();
+                    let preset = match kind {
+                        RowKind::Airing => Some(ExploreFilters {
+                            status: "emision".into(),
+                            order: "popular".into(),
+                            ..Default::default()
+                        }),
+                        RowKind::Popular => Some(ExploreFilters {
+                            order: "popular".into(),
+                            ..Default::default()
+                        }),
+                        RowKind::TopRated => Some(ExploreFilters {
+                            order: "score".into(),
+                            ..Default::default()
+                        }),
                     };
                     let row_salt = match kind {
                         RowKind::Airing => "row_airing",
@@ -160,17 +152,9 @@ impl App {
                         520.0,
                         3,
                     );
-                    let btn_rect =
-                        Rect::from_center_size(egui::pos2(cx, cy + 92.0), Vec2::new(200.0, 38.0));
-                    let mut child = ui.new_child(
-                        egui::UiBuilder::new()
-                            .max_rect(btn_rect)
-                            .layout(Layout::top_down(Align::Center)),
-                    );
                     if Button::primary("Reintentar")
                         .icon(icons::REFRESH_CW)
-                        .show(&mut child)
-                        .clicked()
+                        .show_centered(ui, egui::pos2(cx, cy + 92.0), 200.0)
                     {
                         self.home.error = None;
                         self.spawn_home();
@@ -196,12 +180,7 @@ impl App {
         width: f32,
         add: impl FnOnce(&mut Self, &mut Ui),
     ) {
-        let side = if width > theme::CONTENT_MAX_WIDTH + 2.0 * theme::SIDE_PADDING {
-            (width - theme::CONTENT_MAX_WIDTH) * 0.5
-        } else {
-            theme::SIDE_PADDING
-        };
-        let cw = (width - 2.0 * side).max(240.0);
+        let (side, cw) = theme::content_metrics(width);
         ui.allocate_ui_with_layout(
             Vec2::new(width, 0.0),
             Layout::left_to_right(Align::Min),
@@ -382,16 +361,11 @@ impl App {
     }
 
     /// Héroe cinematográfico: banner real (AniList validado) o composición con portada.
-    fn home_hero(&mut self, ui: &mut Ui, hero: &DetailBundle, width: f32, now: f64, appear: f32) {
-        let _ = now;
+    fn home_hero(&mut self, ui: &mut Ui, hero: &DetailBundle, width: f32, appear: f32) {
         let height = (width * 0.34).clamp(350.0, 500.0);
         let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
         let detail = &hero.detail;
-        let pad = if width > theme::CONTENT_MAX_WIDTH + 2.0 * theme::SIDE_PADDING {
-            (width - theme::CONTENT_MAX_WIDTH) * 0.5
-        } else {
-            theme::SIDE_PADDING
-        };
+        let (pad, _) = theme::content_metrics(width);
         let content_w = (width - 2.0 * pad).max(320.0);
         let x = rect.left() + pad;
 
@@ -411,7 +385,7 @@ impl App {
                 &[
                     (0.0, theme::SURFACE_1),
                     (0.45, theme::BG),
-                    (1.0, Color32::from_rgb(0x14, 0x0E, 0x0D)),
+                    (1.0, theme::WARM_SHADE),
                 ],
             );
             let poster_h = (height * 0.74).min(360.0);
@@ -592,7 +566,7 @@ impl App {
         y += 22.0;
 
         // Acciones: botón principal dinámico (Reproducir / Continuar) + Ver ficha.
-        let (target_ep, primary_label, has_progress) = self.hero_primary_action(hero);
+        let (target_ep, primary_label) = self.hero_primary_action(hero);
         let btn_rect =
             Rect::from_min_size(egui::pos2(x, y), Vec2::new(title_wrap.max(320.0), btn_h));
         let mut clicked_play = false;
@@ -620,7 +594,6 @@ impl App {
             {
                 clicked_detail = true;
             }
-            let _ = has_progress;
         }
         if clicked_play {
             let slug = detail.slug.clone();
@@ -634,21 +607,21 @@ impl App {
         }
     }
 
-    /// Acción principal del héroe: (episodio, etiqueta, hay_progreso).
-    fn hero_primary_action(&self, hero: &DetailBundle) -> (i32, String, bool) {
+    /// Acción principal del héroe: (episodio, etiqueta).
+    fn hero_primary_action(&self, hero: &DetailBundle) -> (i32, String) {
         let eps = hero.detail.sorted_episodes();
         let Some(first) = eps.first() else {
-            return (1, "Sin episodios".into(), false);
+            return (1, "Sin episodios".into());
         };
         let Some(state) = self.db.anime_state(hero.detail.id) else {
-            return (first.number, "Reproducir".into(), false);
+            return (first.number, "Reproducir".into());
         };
         if state.completed {
-            return (first.number, "Ver de nuevo".into(), true);
+            return (first.number, "Ver de nuevo".into());
         }
         let last = state.last_episode.unwrap_or(first.number);
         let Some(pos) = eps.iter().position(|e| e.number == last) else {
-            return (first.number, "Reproducir".into(), false);
+            return (first.number, "Reproducir".into());
         };
         let prog = self.db.episode_progress(hero.detail.id, last);
         let finished = prog
@@ -658,18 +631,18 @@ impl App {
         if finished {
             let next = eps.get(pos + 1).map(|e| e.number).unwrap_or(last);
             if next != last {
-                return (next, format!("Continuar · Episodio {next}"), false);
+                return (next, format!("Continuar · Episodio {next}"));
             }
-            return (last, "Ver de nuevo".into(), true);
+            return (last, "Ver de nuevo".into());
         }
         let has_pos = prog
             .as_ref()
             .map(|p| p.position >= self.cfg.resume_threshold_secs.max(1.0))
             .unwrap_or(false);
         if has_pos {
-            (last, format!("Continuar · Episodio {last}"), true)
+            (last, format!("Continuar · Episodio {last}"))
         } else {
-            (last, "Reproducir".into(), true)
+            (last, "Reproducir".into())
         }
     }
 }

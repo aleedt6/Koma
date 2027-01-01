@@ -157,7 +157,6 @@ pub struct SliderResponse {
     pub drag_started: bool,
     pub drag_stopped: bool,
     pub response: Response,
-    pub hover: f32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -249,7 +248,6 @@ pub fn slider_in_rect(
         drag_started: resp.drag_started(),
         drag_stopped: resp.drag_stopped(),
         response: resp,
-        hover,
     }
 }
 
@@ -493,6 +491,75 @@ pub fn menu_item(ui: &mut Ui, label: &str, selected: bool, icon: Option<&str>) -
     resp.clicked()
 }
 
+/// Campo compacto de selección (etiqueta/valor + chevron). Devuelve su Response.
+pub fn select_field(
+    ui: &mut Ui,
+    text: &str,
+    active: bool,
+    open: bool,
+    min_width: f32,
+    width_extra: f32,
+) -> Response {
+    let reduced = ui
+        .ctx()
+        .data(|d| d.get_temp::<bool>(Id::unique("reduced_motion")))
+        .unwrap_or(false);
+    let font = if active {
+        typography::medium(12.5)
+    } else {
+        typography::regular(12.5)
+    };
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), font.clone(), theme::TEXT);
+    let w = (galley.size().x + width_extra).max(min_width);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 34.0), Sense::click());
+    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+    let hov = hover_factor(ui, resp.id.with("sf-h"), resp.hovered() || open, reduced);
+    let painter = ui.painter();
+    let bg = theme::mix(
+        theme::SURFACE_1,
+        theme::SURFACE_2,
+        hov.max(if active { 0.6 } else { 0.0 }),
+    );
+    painter.rect_filled(rect, theme::rounded(theme::R_MD), bg);
+    let border = if open || active {
+        theme::mix(theme::LINE, theme::LINE_STRONG, hov.max(0.6))
+    } else {
+        theme::mix(theme::LINE, theme::LINE_STRONG, hov)
+    };
+    painter.rect_stroke(
+        rect,
+        theme::rounded(theme::R_MD),
+        Stroke::new(1.0, border),
+        egui::StrokeKind::Inside,
+    );
+    let fg = if active || open {
+        theme::mix(theme::TEXT_SECONDARY, theme::TEXT, hov.max(0.5))
+    } else {
+        theme::mix(theme::TEXT_SECONDARY, theme::TEXT, hov)
+    };
+    let g = painter.layout_no_wrap(text.to_owned(), font, fg);
+    let gh = g.size().y;
+    painter.galley(
+        egui::pos2(rect.left() + 12.0, rect.center().y - gh * 0.5),
+        g,
+        fg,
+    );
+    icons::paint(
+        painter,
+        if open {
+            icons::CHEVRON_UP
+        } else {
+            icons::CHEVRON_DOWN
+        },
+        egui::pos2(rect.right() - 15.0, rect.center().y),
+        14.0,
+        fg,
+    );
+    resp
+}
+
 /// Control segmentado compacto (varias opciones excluyentes). Devuelve `true` si cambió.
 pub fn segmented(
     ui: &mut Ui,
@@ -572,16 +639,6 @@ pub fn segmented(
     changed
 }
 
-/// Línea divisoria sutil (solo cuando aporta estructura).
-pub fn divider(ui: &mut Ui, width: f32) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 1.0), Sense::hover());
-    ui.painter().hline(
-        rect.x_range(),
-        rect.center().y,
-        Stroke::new(1.0, theme::LINE),
-    );
-}
-
 /// Maqueta un texto con ancho máximo y como máximo `max_rows` líneas. Si no cabe, recorta
 /// por límite de carácter (búsqueda binaria) y añade `…` al final de la última línea.
 /// Devuelve `(galley, truncado)`.
@@ -611,8 +668,7 @@ pub fn clamped_text_galley(
     while lo < hi {
         let mid = lo + (hi - lo).div_ceil(2);
         let mut cand: String = chars[..mid].iter().collect();
-        let trimmed = cand.trim_end().to_string();
-        cand = trimmed;
+        cand.truncate(cand.trim_end().len());
         cand.push('…');
         let g = make(&cand);
         if g.rows.len() <= max_rows {
@@ -622,8 +678,7 @@ pub fn clamped_text_galley(
         }
     }
     let mut out: String = chars[..lo].iter().collect();
-    let trimmed = out.trim_end().to_string();
-    out = trimmed;
+    out.truncate(out.trim_end().len());
     out.push('…');
     (make(&out), true)
 }
@@ -729,15 +784,8 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    let _ = search_field(
-                        ui,
-                        "probe",
-                        &mut value,
-                        "Buscar anime por título, romaji o inglés…",
-                        560.0,
-                        44.0,
-                        false,
-                    );
+                    let _ =
+                        search_field(ui, "probe", &mut value, "Buscar anime…", 560.0, 44.0, false);
                 },
             );
             output.textures_delta.clear();

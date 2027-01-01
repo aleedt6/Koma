@@ -11,7 +11,6 @@ const BUTTON_ICON_GAP: f32 = 8.0;
 fn button_pad_x(kind: ButtonKind) -> f32 {
     match kind {
         ButtonKind::Ghost => 12.0,
-        ButtonKind::Danger => 10.0,
         _ => 18.0,
     }
 }
@@ -24,10 +23,6 @@ pub enum ButtonKind {
     Secondary,
     /// Sin fondo hasta hover (navegación, acciones terciarias).
     Ghost,
-    /// Acento bermellón (acción de reproducción en contexto).
-    Accent,
-    /// Acción destructiva o de quitar.
-    Danger,
 }
 
 pub struct Button<'a> {
@@ -62,12 +57,6 @@ impl<'a> Button<'a> {
     }
     pub fn ghost(label: &'a str) -> Self {
         Self::new(label, ButtonKind::Ghost)
-    }
-    pub fn accent(label: &'a str) -> Self {
-        Self::new(label, ButtonKind::Accent)
-    }
-    pub fn danger(label: &'a str) -> Self {
-        Self::new(label, ButtonKind::Danger)
     }
     pub fn icon(mut self, glyph: &'a str) -> Self {
         self.icon = Some(glyph);
@@ -147,20 +136,9 @@ impl<'a> Button<'a> {
 
         let (bg, fg, stroke, border) = match self.kind {
             ButtonKind::Primary => {
-                let base = Color32::from_rgb(0xF3, 0xF0, 0xEA);
-                let hv = Color32::from_rgb(0xFF, 0xFF, 0xFF);
-                let pr = theme::mix(base, Color32::from_rgb(0xC9, 0xC4, 0xBB), 0.55);
-                (
-                    theme::mix(theme::mix(base, hv, hover), pr, press),
-                    theme::TEXT_INVERSE,
-                    Stroke::NONE,
-                    false,
-                )
-            }
-            ButtonKind::Accent => {
-                let base = theme::mix(theme::ACCENT, theme::ACCENT_HOVER, hover);
-                let bg = theme::mix(base, theme::ACCENT_PRESSED, press);
-                (bg, Color32::from_rgb(0xFF, 0xF8, 0xF5), Stroke::NONE, false)
+                let base = theme::mix(theme::PRIMARY_BG, theme::PRIMARY_HOVER, hover);
+                let pressed = theme::mix(base, theme::PRIMARY_PRESSED, press);
+                (pressed, theme::TEXT_INVERSE, Stroke::NONE, false)
             }
             ButtonKind::Secondary => {
                 let base = theme::mix(theme::SURFACE_2, theme::SURFACE_3, hover);
@@ -176,15 +154,6 @@ impl<'a> Button<'a> {
                         theme::TEXT,
                         hover.max(0.4 * (resp.hovered() as u8) as f32),
                     ),
-                    Stroke::NONE,
-                    false,
-                )
-            }
-            ButtonKind::Danger => {
-                let a = hover * 0.12 + press * 0.06;
-                (
-                    theme::with_alpha(theme::DANGER, a),
-                    theme::DANGER,
                     Stroke::NONE,
                     false,
                 )
@@ -256,6 +225,21 @@ impl<'a> Button<'a> {
             );
         }
         resp
+    }
+
+    /// Dibuja el botón centrado en `center` dentro de una fila del ancho indicado, sin
+    /// depender del layout del contenedor. Devuelve si se pulsó.
+    pub fn show_centered(self, ui: &mut Ui, center: egui::Pos2, row_width: f32) -> bool {
+        let rect = egui::Rect::from_center_size(
+            center,
+            Vec2::new(row_width.max(self.measure(ui)), self.height),
+        );
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(rect)
+                .layout(egui::Layout::top_down(egui::Align::Center)),
+        );
+        self.show(&mut child).clicked()
     }
 }
 
@@ -340,11 +324,11 @@ pub fn round_icon_button(
     );
     let painter = ui.painter();
     let (bg, fg) = if emphasis {
-        let base = theme::mix(Color32::from_rgb(0xF3, 0xF0, 0xEA), Color32::WHITE, hover);
-        let bg = theme::mix(base, Color32::from_rgb(0xCF, 0xCA, 0xC2), press);
+        let base = theme::mix(theme::PRIMARY_BG, theme::PRIMARY_HOVER, hover);
+        let bg = theme::mix(base, theme::PRIMARY_PRESSED, press);
         (bg, theme::TEXT_INVERSE)
     } else {
-        let bg = theme::with_alpha(Color32::from_rgb(0x18, 0x18, 0x1C), 0.62 + 0.18 * hover);
+        let bg = theme::with_alpha(theme::MEDIA_CHROME_BUTTON, 0.62 + 0.18 * hover);
         (bg, theme::mix(theme::TEXT, Color32::WHITE, hover))
     };
     let r = rect.shrink(press * 0.8);

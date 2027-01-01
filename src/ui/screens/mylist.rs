@@ -24,12 +24,7 @@ impl App {
         }
         let active_tab = self.mylist.tab.unwrap_or(MyTab::Saved);
         let width = ui.available_width();
-        let side = if width > theme::CONTENT_MAX_WIDTH + 2.0 * theme::SIDE_PADDING {
-            (width - theme::CONTENT_MAX_WIDTH) * 0.5
-        } else {
-            theme::SIDE_PADDING
-        };
-        let cw = (width - 2.0 * side).max(240.0);
+        let (side, cw) = theme::content_metrics(width);
 
         ui.set_opacity(appear);
         let mut select_tab: Option<MyTab> = None;
@@ -162,88 +157,55 @@ impl App {
         // ------------------------------------------------------- contenido
         match active_tab {
             MyTab::Saved => {
-                let favorites = self.mylist.favorites.clone();
-                if favorites.is_empty() {
-                    self.mylist_empty(
-                        ui,
-                        icons::BOOKMARK,
-                        "Tu lista está vacía",
-                        "Guarda animes desde su ficha y los encontrarás aquí.",
-                        &mut go_explore,
-                    );
+                let items = self.mylist.favorites.clone();
+                if items.is_empty() {
+                    self.mylist_empty(ui, icons::BOOKMARK, "Sin guardados", &mut go_explore);
                 } else {
-                    let (cols, card_w) = grid_metrics(cw);
-                    let poster_h = (card_w * 1.5).round();
-                    let card_h = poster_h + 10.0 + 40.0 + 18.0;
-                    let row_h = card_h + GAP_Y;
-                    let rows = favorites.len().div_ceil(cols);
                     let mut open_slug: Option<String> = None;
                     let mut removed: Option<(i64, String)> = None;
-                    ScrollArea::vertical()
-                        .id_salt("mylist_saved")
-                        .auto_shrink([false, false])
-                        .show_rows(ui, row_h, rows, |ui, range| {
-                            let mut env = CardEnv {
-                                images: &mut self.images,
-                                providers: &self.providers,
-                                bus: &self.bus,
-                                reduced_motion: reduced,
-                                now,
+                    let mut env = CardEnv {
+                        images: &mut self.images,
+                        providers: &self.providers,
+                        bus: &self.bus,
+                        reduced_motion: reduced,
+                        now,
+                    };
+                    virtualized_grid(
+                        ui,
+                        "mylist_saved",
+                        width,
+                        side,
+                        cw,
+                        &items,
+                        &mut env,
+                        |ui, env, fav, card_w, poster_h| {
+                            let meta = match fav.year {
+                                Some(y) => format!("{}  ·  {y}", fav.kind),
+                                None => fav.kind.clone(),
                             };
-                            for row in range {
-                                ui.allocate_ui_with_layout(
-                                    Vec2::new(width, row_h),
-                                    Layout::left_to_right(Align::Min),
-                                    |ui| {
-                                        ui.add_space(side);
-                                        ui.spacing_mut().item_spacing.x = GAP_X;
-                                        for col in 0..cols {
-                                            let idx = row * cols + col;
-                                            let Some(fav) = favorites.get(idx) else {
-                                                break;
-                                            };
-                                            let meta = match fav.year {
-                                                Some(y) => format!("{}  ·  {y}", fav.kind),
-                                                None => fav.kind.clone(),
-                                            };
-                                            let resp = components::poster_card(
-                                                ui, &mut env, &fav.title, &fav.cover, &meta, card_w,
-                                            );
-                                            if hover_trash_button(
-                                                ui,
-                                                &resp,
-                                                Rect::from_min_size(
-                                                    resp.rect.min,
-                                                    Vec2::new(card_w, poster_h),
-                                                ),
-                                                true,
-                                                ("rm_fav", fav.anime_id),
-                                                "Quitar de Mi lista",
-                                                reduced,
-                                            ) {
-                                                removed = Some((fav.anime_id, fav.title.clone()));
-                                            }
-                                            if resp.clicked() {
-                                                open_slug = Some(fav.slug.clone());
-                                            }
-                                        }
-                                    },
-                                );
+                            let resp = components::poster_card(
+                                ui, env, &fav.title, &fav.cover, &meta, card_w,
+                            );
+                            let poster =
+                                Rect::from_min_size(resp.rect.min, Vec2::new(card_w, poster_h));
+                            if hover_trash_button(
+                                ui,
+                                &resp,
+                                poster,
+                                true,
+                                ("rm_fav", fav.anime_id),
+                                "Quitar de Guardados",
+                                reduced,
+                            ) {
+                                removed = Some((fav.anime_id, fav.title.clone()));
                             }
-                        });
+                            if resp.clicked() {
+                                open_slug = Some(fav.slug.clone());
+                            }
+                        },
+                    );
                     if let Some((id, title)) = removed {
-                        match self.db.remove_favorite(id) {
-                            Ok(()) => {
-                                self.mylist.dirty = true;
-                                self.toast(
-                                    format!("«{title}» quitado de Mi lista"),
-                                    ToastKind::Info,
-                                );
-                            }
-                            Err(e) => {
-                                self.toast(format!("No se pudo quitar: {e}"), ToastKind::Error)
-                            }
-                        }
+                        self.remove_mylist_item(id, title, MyTab::Saved);
                     } else if let Some(slug) = open_slug {
                         self.open_detail(&slug);
                     }
@@ -252,13 +214,7 @@ impl App {
             MyTab::InProgress => {
                 let items = self.mylist.in_progress.clone();
                 if items.is_empty() {
-                    self.mylist_empty(
-                        ui,
-                        icons::HISTORY,
-                        "Nada en progreso",
-                        "Los episodios que empieces aparecerán aquí para continuar donde los dejaste.",
-                        &mut go_explore,
-                    );
+                    self.mylist_empty(ui, icons::HISTORY, "Nada en progreso", &mut go_explore);
                 } else {
                     let cont: std::collections::HashMap<i64, ContinueItem> = self
                         .mylist
@@ -267,103 +223,67 @@ impl App {
                         .map(|c| (c.state.anime_id, c.clone()))
                         .collect();
                     let mut open_slug: Option<String> = None;
-                    let mut removed_ep: Option<(i64, String)> = None;
-                    let (cols, card_w) = grid_metrics(cw);
-                    let poster_h = (card_w * 1.5).round();
-                    let card_h = poster_h + 10.0 + 40.0 + 18.0;
-                    let row_h = card_h + GAP_Y;
-                    let rows = items.len().div_ceil(cols);
-                    ScrollArea::vertical()
-                        .id_salt("mylist_progress")
-                        .auto_shrink([false, false])
-                        .show_rows(ui, row_h, rows, |ui, range| {
-                            let mut env = CardEnv {
-                                images: &mut self.images,
-                                providers: &self.providers,
-                                bus: &self.bus,
-                                reduced_motion: reduced,
-                                now,
+                    let mut removed: Option<(i64, String)> = None;
+                    let mut env = CardEnv {
+                        images: &mut self.images,
+                        providers: &self.providers,
+                        bus: &self.bus,
+                        reduced_motion: reduced,
+                        now,
+                    };
+                    virtualized_grid(
+                        ui,
+                        "mylist_progress",
+                        width,
+                        side,
+                        cw,
+                        &items,
+                        &mut env,
+                        |ui, env, st, card_w, poster_h| {
+                            let meta = match st.last_episode {
+                                Some(ep) => format!("Episodio {ep}  ·  {}", st.kind),
+                                None => st.kind.clone(),
                             };
-                            for row in range {
-                                ui.allocate_ui_with_layout(
-                                    Vec2::new(width, row_h),
-                                    Layout::left_to_right(Align::Min),
-                                    |ui| {
-                                        ui.add_space(side);
-                                        ui.spacing_mut().item_spacing.x = GAP_X;
-                                        for col in 0..cols {
-                                            let idx = row * cols + col;
-                                            let Some(st) = items.get(idx) else {
-                                                break;
-                                            };
-                                            let meta = match st.last_episode {
-                                                Some(ep) => {
-                                                    format!("Episodio {ep}  ·  {}", st.kind)
-                                                }
-                                                None => st.kind.clone(),
-                                            };
-                                            let resp = components::poster_card(
-                                                ui, &mut env, &st.title, &st.cover, &meta, card_w,
-                                            );
-                                            // Barra de progreso real del último episodio.
-                                            if let Some(c) = cont.get(&st.anime_id) {
-                                                if c.duration > 0.0 {
-                                                    let poster = Rect::from_min_size(
-                                                        resp.rect.min,
-                                                        Vec2::new(card_w, poster_h),
-                                                    );
-                                                    let bar = Rect::from_min_size(
-                                                        egui::pos2(
-                                                            poster.left() + 10.0,
-                                                            poster.bottom() - 10.0,
-                                                        ),
-                                                        Vec2::new(poster.width() - 20.0, 3.0),
-                                                    );
-                                                    components::progress_bar(
-                                                        ui.painter(),
-                                                        bar,
-                                                        (c.position / c.duration) as f32,
-                                                        theme::with_alpha(Color32::WHITE, 0.28),
-                                                        theme::ACCENT,
-                                                    );
-                                                }
-                                            }
-                                            // Quitar de «En progreso»: borra el progreso del anime.
-                                            if hover_trash_button(
-                                                ui,
-                                                &resp,
-                                                Rect::from_min_size(
-                                                    resp.rect.min,
-                                                    Vec2::new(card_w, poster_h),
-                                                ),
-                                                true,
-                                                ("rm_prog", st.anime_id),
-                                                "Quitar de En progreso",
-                                                reduced,
-                                            ) {
-                                                removed_ep = Some((st.anime_id, st.title.clone()));
-                                            }
-                                            if resp.clicked() {
-                                                open_slug = Some(st.slug.clone());
-                                            }
-                                        }
-                                    },
-                                );
+                            let resp = components::poster_card(
+                                ui, env, &st.title, &st.cover, &meta, card_w,
+                            );
+                            let poster =
+                                Rect::from_min_size(resp.rect.min, Vec2::new(card_w, poster_h));
+                            // Barra de progreso real del último episodio.
+                            if let Some(c) = cont.get(&st.anime_id) {
+                                if c.duration > 0.0 {
+                                    let bar = Rect::from_min_size(
+                                        egui::pos2(poster.left() + 10.0, poster.bottom() - 10.0),
+                                        Vec2::new(poster.width() - 20.0, 3.0),
+                                    );
+                                    components::progress_bar(
+                                        ui.painter(),
+                                        bar,
+                                        (c.position / c.duration) as f32,
+                                        theme::with_alpha(Color32::WHITE, 0.28),
+                                        theme::ACCENT,
+                                    );
+                                }
                             }
-                        });
-                    if let Some((id, title)) = removed_ep {
-                        match self.db.remove_anime_progress(id) {
-                            Ok(()) => {
-                                self.mylist.dirty = true;
-                                self.toast(
-                                    format!("«{title}» quitado de En progreso"),
-                                    ToastKind::Info,
-                                );
+                            // Quitar de «En progreso»: borra el progreso del anime.
+                            if hover_trash_button(
+                                ui,
+                                &resp,
+                                poster,
+                                true,
+                                ("rm_prog", st.anime_id),
+                                "Quitar de En progreso",
+                                reduced,
+                            ) {
+                                removed = Some((st.anime_id, st.title.clone()));
                             }
-                            Err(e) => {
-                                self.toast(format!("No se pudo quitar: {e}"), ToastKind::Error)
+                            if resp.clicked() {
+                                open_slug = Some(st.slug.clone());
                             }
-                        }
+                        },
+                    );
+                    if let Some((id, title)) = removed {
+                        self.remove_mylist_item(id, title, MyTab::InProgress);
                     } else if let Some(slug) = open_slug {
                         self.open_detail(&slug);
                     }
@@ -372,113 +292,74 @@ impl App {
             MyTab::Finished => {
                 let items = self.mylist.finished.clone();
                 if items.is_empty() {
-                    self.mylist_empty(
-                        ui,
-                        icons::CIRCLE_CHECK,
-                        "Aún no has terminado ningún anime",
-                        "Cuando veas el último episodio de un anime aparecerá aquí.",
-                        &mut go_explore,
-                    );
+                    self.mylist_empty(ui, icons::CIRCLE_CHECK, "Sin finalizados", &mut go_explore);
                 } else {
                     let mut open_slug: Option<String> = None;
-                    let mut removed_fin: Option<(i64, String)> = None;
-                    let (cols, card_w) = grid_metrics(cw);
-                    let poster_h = (card_w * 1.5).round();
-                    let card_h = poster_h + 10.0 + 40.0 + 18.0;
-                    let row_h = card_h + GAP_Y;
-                    let rows = items.len().div_ceil(cols);
-                    ScrollArea::vertical()
-                        .id_salt("mylist_finished")
-                        .auto_shrink([false, false])
-                        .show_rows(ui, row_h, rows, |ui, range| {
-                            let mut env = CardEnv {
-                                images: &mut self.images,
-                                providers: &self.providers,
-                                bus: &self.bus,
-                                reduced_motion: reduced,
-                                now,
+                    let mut removed: Option<(i64, String)> = None;
+                    let mut env = CardEnv {
+                        images: &mut self.images,
+                        providers: &self.providers,
+                        bus: &self.bus,
+                        reduced_motion: reduced,
+                        now,
+                    };
+                    virtualized_grid(
+                        ui,
+                        "mylist_finished",
+                        width,
+                        side,
+                        cw,
+                        &items,
+                        &mut env,
+                        |ui, env, st, card_w, poster_h| {
+                            let meta = if st.episode_count > 0 {
+                                format!(
+                                    "{}  ·  {}",
+                                    components::episodes_count_label(st.episode_count),
+                                    st.kind
+                                )
+                            } else {
+                                st.kind.clone()
                             };
-                            for row in range {
-                                ui.allocate_ui_with_layout(
-                                    Vec2::new(width, row_h),
-                                    Layout::left_to_right(Align::Min),
-                                    |ui| {
-                                        ui.add_space(side);
-                                        ui.spacing_mut().item_spacing.x = GAP_X;
-                                        for col in 0..cols {
-                                            let idx = row * cols + col;
-                                            let Some(st) = items.get(idx) else {
-                                                break;
-                                            };
-                                            let meta = if st.episode_count > 0 {
-                                                format!(
-                                                    "{}  ·  {}",
-                                                    components::episodes_count_label(
-                                                        st.episode_count
-                                                    ),
-                                                    st.kind
-                                                )
-                                            } else {
-                                                st.kind.clone()
-                                            };
-                                            let resp = components::poster_card(
-                                                ui, &mut env, &st.title, &st.cover, &meta, card_w,
-                                            );
-                                            // Indicador de finalizado sobre la portada.
-                                            let poster = Rect::from_min_size(
-                                                resp.rect.min,
-                                                Vec2::new(card_w, poster_h),
-                                            );
-                                            let c = egui::pos2(
-                                                poster.right() - 24.0,
-                                                poster.top() + 24.0,
-                                            );
-                                            ui.painter().circle_filled(
-                                                c,
-                                                14.0,
-                                                Color32::from_rgba_unmultiplied(8, 8, 10, 215),
-                                            );
-                                            icons::paint(
-                                                ui.painter(),
-                                                icons::CIRCLE_CHECK,
-                                                c,
-                                                21.0,
-                                                theme::SUCCESS,
-                                            );
-                                            // Quitar de «Finalizados» (esquina opuesta al
-                                            // indicador de finalizado para no solaparse).
-                                            if hover_trash_button(
-                                                ui,
-                                                &resp,
-                                                poster,
-                                                false,
-                                                ("rm_fin", st.anime_id),
-                                                "Quitar de Finalizados",
-                                                reduced,
-                                            ) {
-                                                removed_fin = Some((st.anime_id, st.title.clone()));
-                                            }
-                                            if resp.clicked() {
-                                                open_slug = Some(st.slug.clone());
-                                            }
-                                        }
-                                    },
-                                );
+                            let resp = components::poster_card(
+                                ui, env, &st.title, &st.cover, &meta, card_w,
+                            );
+                            let poster =
+                                Rect::from_min_size(resp.rect.min, Vec2::new(card_w, poster_h));
+                            // Indicador de finalizado sobre la portada.
+                            let c = egui::pos2(poster.right() - 24.0, poster.top() + 24.0);
+                            ui.painter().circle_filled(
+                                c,
+                                14.0,
+                                Color32::from_rgba_unmultiplied(8, 8, 10, 215),
+                            );
+                            icons::paint(
+                                ui.painter(),
+                                icons::CIRCLE_CHECK,
+                                c,
+                                21.0,
+                                theme::SUCCESS,
+                            );
+                            // Quitar de «Finalizados» (esquina opuesta al indicador de
+                            // finalizado para no solaparse).
+                            if hover_trash_button(
+                                ui,
+                                &resp,
+                                poster,
+                                false,
+                                ("rm_fin", st.anime_id),
+                                "Quitar de Finalizados",
+                                reduced,
+                            ) {
+                                removed = Some((st.anime_id, st.title.clone()));
                             }
-                        });
-                    if let Some((id, title)) = removed_fin {
-                        match self.db.remove_anime_progress(id) {
-                            Ok(()) => {
-                                self.mylist.dirty = true;
-                                self.toast(
-                                    format!("«{title}» quitado de Finalizados"),
-                                    ToastKind::Info,
-                                );
+                            if resp.clicked() {
+                                open_slug = Some(st.slug.clone());
                             }
-                            Err(e) => {
-                                self.toast(format!("No se pudo quitar: {e}"), ToastKind::Error)
-                            }
-                        }
+                        },
+                    );
+                    if let Some((id, title)) = removed {
+                        self.remove_mylist_item(id, title, MyTab::Finished);
                     } else if let Some(slug) = open_slug {
                         self.open_detail(&slug);
                     }
@@ -495,53 +376,94 @@ impl App {
         }
     }
 
-    fn mylist_empty(
-        &mut self,
-        ui: &mut Ui,
-        icon: &str,
-        title: &str,
-        desc: &str,
-        go_explore: &mut bool,
-    ) {
+    fn remove_mylist_item(&mut self, anime_id: i64, title: String, tab: MyTab) {
+        let result = match tab {
+            MyTab::Saved => self.db.remove_favorite(anime_id),
+            MyTab::InProgress | MyTab::Finished => self.db.remove_anime_progress(anime_id),
+        };
+        match result {
+            Ok(()) => {
+                self.mylist.dirty = true;
+                self.toast(
+                    format!("«{title}» quitado de {}", tab.label()),
+                    ToastKind::Info,
+                );
+            }
+            Err(e) => {
+                tracing::error!("no se pudo quitar «{title}» de {}: {e}", tab.label());
+                self.toast("No se pudo quitar. Inténtalo de nuevo.", ToastKind::Error);
+            }
+        }
+    }
+
+    fn mylist_empty(&mut self, ui: &mut Ui, icon: &str, title: &str, go_explore: &mut bool) {
         let area = ui.available_rect_before_wrap();
         let p = ui.painter_at(area);
         let c = area.center();
         let cx = c.x;
-        let cy = c.y - 30.0;
-        icons::paint(&p, icon, egui::pos2(cx, cy - 52.0), 32.0, theme::TEXT_MUTED);
+        icons::paint(
+            &p,
+            icon,
+            egui::pos2(cx, c.y - 46.0),
+            32.0,
+            theme::TEXT_MUTED,
+        );
         p.text(
-            egui::pos2(cx, cy - 6.0),
+            egui::pos2(cx, c.y - 8.0),
             Align2::CENTER_CENTER,
             title,
             ty::display_bold(21.0),
             theme::TEXT,
         );
-        components::wrapped_text_centered(
-            &p,
-            desc,
-            cx,
-            cy + 14.0,
-            ty::regular(13.5),
-            theme::TEXT_SECONDARY,
-            520.0,
-            2,
-        );
-        // Contenedor centrado: el botón conserva su ancho natural, pero su centro cae
-        // exactamente en `cx` (antes quedaba desplazado a la izquierda).
-        let btn_rect = Rect::from_center_size(egui::pos2(cx, cy + 82.0), Vec2::new(320.0, 38.0));
-        let mut child = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(btn_rect)
-                .layout(Layout::top_down(Align::Center)),
-        );
         if Button::primary("Explorar catálogo")
             .icon(icons::COMPASS)
-            .show(&mut child)
-            .clicked()
+            .show_centered(ui, egui::pos2(cx, c.y + 40.0), 320.0)
         {
             *go_explore = true;
         }
     }
+}
+
+/// Cuadrícula virtualizada de tarjetas de Mi lista; `draw_card` dibuja una tarjeta en la
+/// posición actual y recibe su ancho y el alto de la portada.
+#[allow(clippy::too_many_arguments)]
+fn virtualized_grid<T>(
+    ui: &mut Ui,
+    id_salt: &str,
+    width: f32,
+    side: f32,
+    cw: f32,
+    items: &[T],
+    env: &mut CardEnv,
+    mut draw_card: impl FnMut(&mut Ui, &mut CardEnv, &T, f32, f32),
+) {
+    let (cols, card_w) = grid_metrics(cw);
+    let poster_h = (card_w * 1.5).round();
+    let card_h = poster_h + 10.0 + 40.0 + 18.0;
+    let row_h = card_h + GAP_Y;
+    let rows = items.len().div_ceil(cols);
+    ScrollArea::vertical()
+        .id_salt(id_salt)
+        .auto_shrink([false, false])
+        .show_rows(ui, row_h, rows, |ui, range| {
+            for row in range {
+                ui.allocate_ui_with_layout(
+                    Vec2::new(width, row_h),
+                    Layout::left_to_right(Align::Min),
+                    |ui| {
+                        ui.add_space(side);
+                        ui.spacing_mut().item_spacing.x = GAP_X;
+                        for col in 0..cols {
+                            let idx = row * cols + col;
+                            let Some(item) = items.get(idx) else {
+                                break;
+                            };
+                            draw_card(ui, env, item, card_w, poster_h);
+                        }
+                    },
+                );
+            }
+        });
 }
 
 /// Botón circular de papelera sobre la esquina superior de la portada. `at_right` elige la

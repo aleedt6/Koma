@@ -5,11 +5,9 @@ use crate::core::events::{AppEvent, EventBus};
 use crate::providers::ProviderHub;
 use crate::services::paths::AppPaths;
 use egui::{Color32, ColorImage, CornerRadius, Rect, TextureHandle, TextureOptions, Ui};
-use parking_lot::Mutex;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
 
 const FADE_SECS: f64 = 0.22;
@@ -64,11 +62,6 @@ impl ImageManager {
     /// Cambia el límite de descargas simultáneas para las próximas peticiones.
     pub fn set_concurrency(&mut self, max_downloads: usize) {
         self.semaphore = Arc::new(Semaphore::new(max_downloads.clamp(2, 12)));
-    }
-
-    /// Número de texturas vivas (para diagnóstico).
-    pub fn texture_count(&self) -> usize {
-        self.entries.len()
     }
 
     /// Registra el resultado de una descarga/decodificación llegada desde Tokio.
@@ -185,7 +178,7 @@ impl ImageManager {
             ui.painter().rect_filled(
                 rect,
                 CornerRadius::same(radius),
-                Color32::from_rgb(26, 26, 31).gamma_multiply(opacity),
+                crate::ui::theme::SURFACE_2.gamma_multiply(opacity),
             );
         }
         if redraw {
@@ -306,30 +299,6 @@ pub fn decode_image(bytes: &[u8]) -> Result<ColorImage, String> {
         return Err("imagen vacía".into());
     }
     Ok(ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()))
-}
-
-/// Caché de miniaturas en memoria para evitar releer/decodificar en cada frame (no usado
-/// por texturas de egui, sí por pruebas y utilidades).
-type TimedBytes = (Instant, Arc<Vec<u8>>);
-
-#[derive(Default)]
-pub struct ByteCache {
-    map: Mutex<HashMap<String, TimedBytes>>,
-}
-
-impl ByteCache {
-    pub fn insert(&self, k: String, v: Arc<Vec<u8>>) {
-        self.map.lock().insert(k, (Instant::now(), v));
-    }
-    pub fn get_fresh(&self, k: &str, ttl: Duration) -> Option<Arc<Vec<u8>>> {
-        let guard = self.map.lock();
-        let (t, v) = guard.get(k)?;
-        if t.elapsed() <= ttl {
-            Some(v.clone())
-        } else {
-            None
-        }
-    }
 }
 
 #[cfg(test)]

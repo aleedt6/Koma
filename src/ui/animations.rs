@@ -232,11 +232,6 @@ pub fn restart_appear(ctx: &egui::Context, key: Id, reduced_motion: bool) {
     ctx.data_mut(|d| d.insert_temp(key, a));
 }
 
-/// Interpola un color con un factor 0..1.
-pub fn lerp_color(a: egui::Color32, b: egui::Color32, t: f32) -> egui::Color32 {
-    crate::ui::theme::mix(a, b, t)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

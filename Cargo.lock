@@ -1533,7 +1533,7 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
 name = "koma"
-version = "1.1.2"
+version = "1.1.3"
 dependencies = [
  "async-trait",
  "directories",
@@ -1542,7 +1542,6 @@ dependencies = [
  "egui_glow",
  "glow",
  "image",
- "once_cell",
  "parking_lot 0.13.0",
  "reqwest",
  "rusqlite",

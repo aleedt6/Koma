@@ -1,0 +1,13 @@
+{
+  "skills": {
+    "code-simplification": {
+      "commit": "abeb209c43eb9fff62ab078d48c16d8d11d6257c",
+      "computedHash": "a4e5d4083acce8af0e751d317ebf9ea37c5bb7e1bd365341e5467475a5c6a619",
+      "installMode": "copy",
+      "skillPath": "skills/code-simplification/SKILL.md",
+      "source": "addyosmani/agent-skills",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

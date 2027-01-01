@@ -29,10 +29,4 @@ pub enum ProviderError {
     Other(String),
 }
 
-impl ProviderError {
-    pub fn is_not_found(&self) -> bool {
-        matches!(self, ProviderError::NotFound { .. })
-    }
-}
-
 pub type PResult<T> = Result<T, ProviderError>;

@@ -3,11 +3,17 @@
 Estas skills se descargaron el 2026-12-31 desde los repositorios indicados en el brief y se
 instalaron localmente como **conocimiento de diseño e interacción**. Ninguna cambia el stack
 (Rust + egui + eframe + glow + libmpv): sus principios se adaptaron a una aplicación nativa.
+El 2027-01-01 se instalaron además las skills oficiales activas para el agente:
+**Impeccable** en `.opencode/skills/impeccable/` (`npx impeccable install --providers=opencode
+--project`) y **Code Simplification** en `.agents/skills/code-simplification/`
+(`npx skills add addyosmani/agent-skills --skill code-simplification`, registrada en
+`skills-lock.json`). La copia antigua duplicada de Impeccable en `skills/` se retiró.
 
 | Carpeta local | Origen | Licencia | Qué se usa |
 |---|---|---|---|
+| `.opencode/skills/impeccable/` | https://github.com/pbakaus/impeccable (instalación oficial) | Apache 2.0 (`LICENSE`, `NOTICE.md`) | `SKILL.md`, `reference/` (craft-floor, critique, critique-rubric, audit, clarify, distill, polish, harden, layout, typeset, animate…) y `scripts/` |
+| `.agents/skills/code-simplification/` | https://github.com/addyosmani/agent-skills (instalación oficial) | Ver el repositorio | Simplificación de código preservando comportamiento: KISS, DRY, YAGNI, Chesterton's Fence y verificación |
 | `taste-skill/` | https://github.com/Leonxlnx/taste-skill (`skills/taste-skill`, `skills/taste-copywriting`; se omitieron assets/scripts pesados) | Ver `taste-skill/LICENSE` | Dirección de arte, jerarquía, composición, escritura de UI, listas de anti-slop |
-| `impeccable/` | https://github.com/pbakaus/impeccable (`.agent/skills/impeccable`) | Apache 2.0 (`LICENSE`, `NOTICE.md`) | `craft-floor`, critique-rubric, animate, typeset, layout, colorize, polish, harden |
 | `emilkowalski-skills/` | https://github.com/emilkowalski/skills | Ver `emilkowalski-skills/LICENSE` | `apple-design`, `emil-design-eng`, `improve-animations`: frecuencia, duración, easing, interrumpibilidad, reduced motion |
 | `interface-design/` | https://github.com/Dammyjay93/interface-design | Ver `LICENSE` | Intención, jerarquía, capas sutiles, densidad, color con origen |
 | `ui-ux-pro-max-skill/` | https://github.com/nextlevelbuilder/ui-ux-pro-max-skill (`design`, `design-system`, `ui-ux-pro-max`) | Ver `LICENSE` | Tokens, especificaciones de componentes, estados |

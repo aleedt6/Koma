@@ -391,41 +391,8 @@ impl Database {
                 now
             ],
         )?;
-        // Finalizado = todos los episodios disponibles vistos.
-        let episode_count: i32 = tx.query_row(
-            "SELECT episode_count FROM anime_state WHERE anime_id = ?1",
-            params![up.anime_id],
-            |r| r.get(0),
-        )?;
-        let watched_count: i32 = tx.query_row(
-            "SELECT COUNT(*) FROM episode_progress WHERE anime_id = ?1 AND watched = 1",
-            params![up.anime_id],
-            |r| r.get(0),
-        )?;
-        let completed = episode_count > 0 && watched_count >= episode_count;
-        tx.execute(
-            "UPDATE anime_state SET completed = ?2 WHERE anime_id = ?1",
-            params![up.anime_id, completed as i64],
-        )?;
+        update_completed(&tx, up.anime_id)?;
         tx.commit()?;
-        Ok(())
-    }
-
-    /// Actualiza solo la duración detectada de un episodio que aún no tiene duración guardada.
-    pub fn set_episode_duration(&self, anime_id: i64, episode: i32, duration: f64) -> Result<()> {
-        let conn = self.conn.lock();
-        conn.execute(
-            "UPDATE episode_progress SET duration = ?3
-             WHERE anime_id = ?1 AND episode = ?2 AND duration <= 0 AND ?3 > 0",
-            params![anime_id, episode, duration],
-        )?;
-        Ok(())
-    }
-
-    pub fn save_progress_bulk(&self, updates: &[ProgressUpdate]) -> Result<()> {
-        for up in updates {
-            self.save_progress(up)?;
-        }
         Ok(())
     }
 
@@ -510,21 +477,7 @@ impl Database {
                 params![ctx.anime_id, now],
             )?;
         }
-        let episode_count: i32 = tx.query_row(
-            "SELECT episode_count FROM anime_state WHERE anime_id = ?1",
-            params![ctx.anime_id],
-            |r| r.get(0),
-        )?;
-        let watched_count: i32 = tx.query_row(
-            "SELECT COUNT(*) FROM episode_progress WHERE anime_id = ?1 AND watched = 1",
-            params![ctx.anime_id],
-            |r| r.get(0),
-        )?;
-        let completed = episode_count > 0 && watched_count >= episode_count;
-        tx.execute(
-            "UPDATE anime_state SET completed = ?2 WHERE anime_id = ?1",
-            params![ctx.anime_id, completed as i64],
-        )?;
+        update_completed(&tx, ctx.anime_id)?;
         tx.commit()?;
         Ok(())
     }
@@ -758,6 +711,26 @@ fn map_state_row(r: &rusqlite::Row<'_>) -> Result<AnimeStateRow> {
         completed: r.get::<_, i64>(9)? != 0,
         updated_at: r.get(10)?,
     })
+}
+
+/// Finalizado = todos los episodios disponibles vistos.
+fn update_completed(tx: &rusqlite::Transaction<'_>, anime_id: i64) -> Result<()> {
+    let episode_count: i32 = tx.query_row(
+        "SELECT episode_count FROM anime_state WHERE anime_id = ?1",
+        params![anime_id],
+        |r| r.get(0),
+    )?;
+    let watched_count: i32 = tx.query_row(
+        "SELECT COUNT(*) FROM episode_progress WHERE anime_id = ?1 AND watched = 1",
+        params![anime_id],
+        |r| r.get(0),
+    )?;
+    let completed = episode_count > 0 && watched_count >= episode_count;
+    tx.execute(
+        "UPDATE anime_state SET completed = ?2 WHERE anime_id = ?1",
+        params![anime_id, completed as i64],
+    )?;
+    Ok(())
 }
 
 fn map_progress_row(r: &rusqlite::Row<'_>) -> Result<EpisodeProgressRow> {

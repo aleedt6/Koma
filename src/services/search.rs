@@ -194,16 +194,6 @@ pub fn merge_unique(primary: Vec<CatalogItem>, extras: Vec<CatalogItem>) -> Vec<
     out
 }
 
-/// Indica si un título coincide parcialmente con la consulta (para ordenar resultados).
-pub fn matches_query(title: &str, query: &str) -> bool {
-    let q = normalize_title(query);
-    if q.is_empty() {
-        return true;
-    }
-    let t = normalize_title(title);
-    t.contains(&q) || q.split_whitespace().all(|w| t.contains(w))
-}
-
 /// Construye un elemento de catálogo a partir de una ficha (para resultados enlazados).
 pub fn catalog_item_from_detail(d: &AnimeDetail) -> CatalogItem {
     CatalogItem {

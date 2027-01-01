@@ -35,9 +35,6 @@ async fn main() {
                         .map(|r| (r.kind, r.items.len()))
                         .collect::<Vec<_>>()
                 );
-                for i in &h.issues {
-                    println!("ISSUE: {i}");
-                }
                 if let Some(hero) = &h.hero {
                     println!(
                         "hero banner={:?} meta={}",

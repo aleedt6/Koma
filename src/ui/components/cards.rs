@@ -16,20 +16,6 @@ pub struct CardEnv<'a> {
     pub now: f64,
 }
 
-impl CardEnv<'_> {
-    pub fn paint_image(
-        &mut self,
-        ui: &mut Ui,
-        url: &str,
-        rect: egui::Rect,
-        radius: u8,
-        opacity: f32,
-    ) -> egui::Response {
-        self.images
-            .paint(ui, self.providers, self.bus, url, rect, radius, opacity)
-    }
-}
-
 /// Tarjeta de portada vertical 2:3 con título (máx. 2 líneas) y línea secundaria.
 /// Devuelve el `Response` de toda la tarjeta (clic → abrir ficha).
 pub fn poster_card(
@@ -209,9 +195,4 @@ pub fn wide_card(
         );
     }
     resp
-}
-
-/// Altura total de una tarjeta ancha (para reservar espacio en filas).
-pub fn wide_card_height(width: f32, aspect: f32) -> f32 {
-    (width / aspect).round() + 10.0 + 38.0 + 18.0
 }

@@ -18,12 +18,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 
-/// Repositorio público desde el que se publican las versiones.
-pub const GITHUB_REPO: &str = "aleedt6/Koma";
-/// Última release publicada (API pública de GitHub).
+/// Última release publicada (API pública de GitHub, repositorio `aleedt6/Koma`).
 pub const LATEST_RELEASE_URL: &str = "https://api.github.com/repos/aleedt6/Koma/releases/latest";
-/// URL base de las releases (informativa).
-pub const RELEASES_URL: &str = "https://github.com/aleedt6/Koma/releases";
 
 /// Versión `MAJOR.MINOR.PATCH` (se ignoran sufijos `-pre`/`+build`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -70,12 +66,6 @@ pub struct ReleaseAsset {
 pub struct Release {
     pub tag_name: String,
     #[serde(default)]
-    pub name: Option<String>,
-    #[serde(default)]
-    pub body: Option<String>,
-    #[serde(default)]
-    pub html_url: Option<String>,
-    #[serde(default)]
     pub draft: bool,
     #[serde(default)]
     pub prerelease: bool,
@@ -87,8 +77,6 @@ pub struct Release {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdateInfo {
     pub version: Version,
-    pub tag: String,
-    pub notes: String,
     pub installer_name: String,
     pub installer_url: String,
     pub installer_size: u64,
@@ -105,10 +93,7 @@ pub fn evaluate_release(release: &Release, current: &str) -> Result<Option<Updat
         return Ok(None);
     }
     let Some(latest) = Version::parse(&release.tag_name) else {
-        return Err(format!(
-            "La última versión publicada («{}») no tiene un número de versión válido.",
-            release.tag_name
-        ));
+        return Err("La última versión publicada no es válida.".to_string());
     };
     let Some(current_v) = Version::parse(current) else {
         return Err("La versión instalada no es válida.".to_string());
@@ -130,7 +115,7 @@ pub fn evaluate_release(release: &Release, current: &str) -> Result<Option<Updat
         })
     else {
         return Err(format!(
-            "La versión {version_str} no publica un instalador Koma-Setup-*.exe."
+            "La versión {version_str} no incluye un instalador."
         ));
     };
     let checksum_name = format!("{}.sha256", installer.name);
@@ -140,13 +125,11 @@ pub fn evaluate_release(release: &Release, current: &str) -> Result<Option<Updat
         .find(|a| a.name.eq_ignore_ascii_case(&checksum_name))
     else {
         return Err(format!(
-            "La versión {version_str} no publica la suma de verificación ({checksum_name})."
+            "La versión {version_str} no incluye la suma de verificación."
         ));
     };
     Ok(Some(UpdateInfo {
         version: latest,
-        tag: release.tag_name.clone(),
-        notes: release.body.clone().unwrap_or_default(),
         installer_name: installer.name.clone(),
         installer_url: installer.browser_download_url.clone(),
         installer_size: installer.size,
@@ -226,17 +209,18 @@ pub async fn download_installer(
     dest_dir: &Path,
     progress: impl Fn(u64, u64) + Send,
 ) -> Result<PathBuf, String> {
-    tokio::fs::create_dir_all(dest_dir)
-        .await
-        .map_err(|e| format!("No se pudo crear la carpeta de actualizaciones: {e}"))?;
+    tokio::fs::create_dir_all(dest_dir).await.map_err(|e| {
+        tracing::error!("actualización: no se pudo crear la carpeta: {e}");
+        "No se pudo preparar la actualización.".to_string()
+    })?;
 
     // 1) Suma esperada.
     let checksum_text = http
         .get_text(&info.checksum_url, &[("Accept", "text/plain")])
         .await
-        .map_err(|e| format!("No se pudo descargar la suma de verificación: {e}"))?;
+        .map_err(|e| format!("No se pudo descargar la verificación de la actualización. {e}"))?;
     let expected = parse_sha256_text(&checksum_text)
-        .ok_or_else(|| "La suma de verificación publicada no es un SHA-256 válido.".to_string())?;
+        .ok_or_else(|| "La suma de verificación publicada no es válida.".to_string())?;
 
     // 2) Descarga en streaming.
     let final_path = dest_dir.join(&info.installer_name);
@@ -249,38 +233,42 @@ pub async fn download_installer(
         .timeout(Duration::from_secs(900))
         .send()
         .await
-        .map_err(|e| format!("No se pudo descargar el instalador: {e}"))?;
+        .map_err(|e| {
+            tracing::error!("actualización: fallo al descargar el instalador: {e}");
+            "No se pudo descargar la actualización. Comprueba tu conexión e inténtalo de nuevo."
+                .to_string()
+        })?;
     if !resp.status().is_success() {
-        return Err(format!(
-            "No se pudo descargar el instalador (HTTP {}).",
-            resp.status().as_u16()
-        ));
+        tracing::error!("actualización: descarga HTTP {}", resp.status().as_u16());
+        return Err("No se pudo descargar la actualización. Inténtalo de nuevo.".to_string());
     }
     let total = resp.content_length().unwrap_or(info.installer_size);
     {
-        let mut file = tokio::fs::File::create(&part_path)
-            .await
-            .map_err(|e| format!("No se pudo crear el archivo del instalador: {e}"))?;
+        let mut file = tokio::fs::File::create(&part_path).await.map_err(|e| {
+            tracing::error!("actualización: no se pudo crear el archivo: {e}");
+            "No se pudo guardar la actualización.".to_string()
+        })?;
         let mut resp = resp;
         let mut done: u64 = 0;
         let mut last_report: u64 = 0;
-        while let Some(chunk) = resp
-            .chunk()
-            .await
-            .map_err(|e| format!("Se interrumpió la descarga del instalador: {e}"))?
-        {
-            file.write_all(&chunk)
-                .await
-                .map_err(|e| format!("No se pudo escribir el instalador: {e}"))?;
+        while let Some(chunk) = resp.chunk().await.map_err(|e| {
+            tracing::error!("actualización: descarga interrumpida: {e}");
+            "Se interrumpió la descarga. Inténtalo de nuevo.".to_string()
+        })? {
+            file.write_all(&chunk).await.map_err(|e| {
+                tracing::error!("actualización: no se pudo escribir el instalador: {e}");
+                "No se pudo guardar la actualización.".to_string()
+            })?;
             done += chunk.len() as u64;
             if done - last_report >= 256 * 1024 || done == total {
                 last_report = done;
                 progress(done, total);
             }
         }
-        file.flush()
-            .await
-            .map_err(|e| format!("No se pudo guardar el instalador: {e}"))?;
+        file.flush().await.map_err(|e| {
+            tracing::error!("actualización: no se pudo guardar el instalador: {e}");
+            "No se pudo guardar la actualización.".to_string()
+        })?;
         progress(done.max(total), total.max(done));
     }
 
@@ -288,18 +276,27 @@ pub async fn download_installer(
     let part_for_hash = part_path.clone();
     let actual = tokio::task::spawn_blocking(move || sha256_file(&part_for_hash))
         .await
-        .map_err(|e| format!("No se pudo verificar el instalador: {e}"))?
-        .map_err(|e| format!("No se pudo leer el instalador descargado: {e}"))?;
+        .map_err(|e| {
+            tracing::error!("actualización: fallo al verificar el instalador: {e}");
+            "No se pudo verificar el instalador.".to_string()
+        })?
+        .map_err(|e| {
+            tracing::error!("actualización: no se pudo leer el instalador: {e}");
+            "No se pudo verificar el instalador.".to_string()
+        })?;
     if actual != expected {
         let _ = tokio::fs::remove_file(&part_path).await;
         return Err(
-            "El instalador descargado no supera la verificación SHA-256; se ha descartado."
+            "El instalador descargado no es válido y se ha descartado. Inténtalo de nuevo."
                 .to_string(),
         );
     }
     tokio::fs::rename(&part_path, &final_path)
         .await
-        .map_err(|e| format!("No se pudo preparar el instalador: {e}"))?;
+        .map_err(|e| {
+            tracing::error!("actualización: no se pudo preparar el instalador: {e}");
+            "No se pudo preparar el instalador.".to_string()
+        })?;
     Ok(final_path)
 }
 
@@ -337,9 +334,6 @@ mod tests {
     fn release(tag: &str, assets: Vec<ReleaseAsset>) -> Release {
         Release {
             tag_name: tag.into(),
-            name: Some(format!("Koma {tag}")),
-            body: Some("Notas".into()),
-            html_url: None,
             draft: false,
             prerelease: false,
             assets,

@@ -4,7 +4,7 @@
 use crate::app::App;
 use crate::database::EpisodeProgressRow;
 use crate::models::EpisodeRef;
-use crate::ui::components::{self, Button};
+use crate::ui::components::{self, Button, CardEnv};
 use crate::ui::{animations, icons, paint, theme, typography as ty};
 use egui::{Align, Align2, Color32, CursorIcon, Layout, Rect, ScrollArea, Sense, Stroke, Ui, Vec2};
 
@@ -13,15 +13,6 @@ const EP_THUMB_W: f32 = 116.0;
 const EP_THUMB_H: f32 = 66.0;
 
 impl App {
-    fn detail_side(width: f32) -> (f32, f32) {
-        let side = if width > theme::CONTENT_MAX_WIDTH + 2.0 * theme::SIDE_PADDING {
-            (width - theme::CONTENT_MAX_WIDTH) * 0.5
-        } else {
-            theme::SIDE_PADDING
-        };
-        (side, (width - 2.0 * side).max(240.0))
-    }
-
     pub fn view_detail(&mut self, ui: &mut Ui) {
         let now = ui.input(|i| i.time);
         let reduced = self.cfg.reduced_motion;
@@ -39,7 +30,6 @@ impl App {
 
         let Some(bundle) = bundle else {
             // Sin datos todavía: carga o error.
-            let width = ui.available_width();
             let area = ui.available_rect_before_wrap();
             let p = ui.painter_at(area);
             let c = area.center();
@@ -67,7 +57,6 @@ impl App {
                 self.close_detail();
                 return;
             }
-            let _ = width;
             if let Some(err) = error {
                 icons::paint(
                     &p,
@@ -93,17 +82,9 @@ impl App {
                     520.0,
                     3,
                 );
-                let btn_rect =
-                    Rect::from_center_size(egui::pos2(cx, c.y + 58.0), Vec2::new(200.0, 38.0));
-                let mut child = ui.new_child(
-                    egui::UiBuilder::new()
-                        .max_rect(btn_rect)
-                        .layout(Layout::top_down(Align::Center)),
-                );
                 if Button::primary("Reintentar")
                     .icon(icons::REFRESH_CW)
-                    .show(&mut child)
-                    .clicked()
+                    .show_centered(ui, egui::pos2(cx, c.y + 58.0), 200.0)
                 {
                     let rid = self.next_request();
                     if let Some(st) = &mut self.detail {
@@ -151,7 +132,6 @@ impl App {
         }
 
         let mut do_back = false;
-        let do_retry = false;
         let mut do_play: Option<i32> = None;
         let mut do_favorite = false;
         let mut toggle_desc = false;
@@ -172,7 +152,7 @@ impl App {
             ui.set_opacity(appear);
             ui.spacing_mut().item_spacing.y = 0.0;
             let width = ui.available_width();
-            let (side, cw) = Self::detail_side(width);
+            let (side, cw) = theme::content_metrics(width);
 
             // ------------------------------------------------ banner / cabecera
             let banner_h = (width * 0.27).clamp(220.0, 340.0);
@@ -216,7 +196,7 @@ impl App {
                     &[
                         (0.0, theme::SURFACE_1),
                         (0.55, theme::BG),
-                        (1.0, Color32::from_rgb(0x15, 0x0E, 0x0D)),
+                        (1.0, theme::WARM_SHADE),
                     ],
                 );
                 p.circle_filled(
@@ -495,14 +475,11 @@ impl App {
                                 ty::display_bold(21.0),
                                 theme::TEXT,
                             );
-                            let count_text = match episodes.len() {
-                                0 => "Sin episodios disponibles".to_string(),
-                                1 => "1 episodio".to_string(),
-                                n => format!("{n} episodios"),
+                            let count_text = if episodes.is_empty() {
+                                String::new()
+                            } else {
+                                components::episodes_count_label(episodes.len() as i32)
                             };
-                            if let Some(max_n) = episodes.last().map(|e| e.number) {
-                                let _ = max_n;
-                            }
                             ui.painter().text(
                                 egui::pos2(hrect.left() + 118.0, hrect.center().y + 1.0),
                                 Align2::LEFT_CENTER,
@@ -525,7 +502,14 @@ impl App {
                                         .cloned()
                                         .unwrap_or_else(|| seasons[0].clone());
                                     let short = truncate_chars(&current.title, 30);
-                                    let resp = season_field(&mut child, &short, season_open);
+                                    let resp = components::select_field(
+                                        &mut child,
+                                        &format!("Temporada: {short}"),
+                                        true,
+                                        season_open,
+                                        120.0,
+                                        36.0,
+                                    );
                                     if resp.clicked() {
                                         season_open_next = Some(!season_open);
                                     }
@@ -581,28 +565,16 @@ impl App {
                                 }
                                 if !episodes.is_empty() {
                                     let all_watched = episodes.iter().all(|e| {
-                                        progress
-                                            .get(&e.number)
-                                            .map(|p| p.watched)
-                                            .unwrap_or(false)
+                                        progress.get(&e.number).map(|p| p.watched).unwrap_or(false)
                                     });
-                                    let (label, icon, tip) = if all_watched {
-                                        (
-                                            "Desmarcar temporada",
-                                            icons::CIRCLE,
-                                            "Quita la marca de visto a todos los episodios de esta temporada",
-                                        )
+                                    let (label, icon) = if all_watched {
+                                        ("Desmarcar temporada", icons::CIRCLE)
                                     } else {
-                                        (
-                                            "Marcar temporada como vista",
-                                            icons::CHECK,
-                                            "Marca todos los episodios de esta temporada como vistos",
-                                        )
+                                        ("Marcar temporada como vista", icons::CHECK)
                                     };
                                     if Button::secondary(label)
                                         .icon(icon)
                                         .height(34.0)
-                                        .tooltip(tip)
                                         .show(&mut child)
                                         .clicked()
                                     {
@@ -622,7 +594,7 @@ impl App {
                 ui.painter().text(
                     egui::pos2(r.center().x, r.center().y),
                     Align2::CENTER_CENTER,
-                    "Este título no tiene episodios disponibles en el proveedor.",
+                    "Sin episodios disponibles.",
                     ty::regular(13.5),
                     theme::TEXT_SECONDARY,
                 );
@@ -640,7 +612,13 @@ impl App {
                         as usize;
                     let last = (((visible_bottom - list_top) / EP_ROW_H).ceil() as usize + 1)
                         .min(episodes.len());
-                    let reduced = self.cfg.reduced_motion;
+                    let mut env = CardEnv {
+                        images: &mut self.images,
+                        providers: &self.providers,
+                        bus: &self.bus,
+                        reduced_motion: self.cfg.reduced_motion,
+                        now,
+                    };
                     for (idx, ep) in episodes
                         .iter()
                         .enumerate()
@@ -657,11 +635,7 @@ impl App {
                             detail.id,
                             ep,
                             progress.get(&ep.number),
-                            reduced,
-                            &mut self.images,
-                            &self.providers,
-                            &self.bus,
-                            now,
+                            &mut env,
                         );
                         if play {
                             clicked_episode = Some(ep.number);
@@ -686,15 +660,6 @@ impl App {
                 st.desc_expanded = !st.desc_expanded;
             }
         }
-        if do_retry {
-            let rid = self.next_request();
-            if let Some(st) = &mut self.detail {
-                st.request_id = rid;
-                st.loading = true;
-                st.error = None;
-            }
-            self.spawn_detail(&slug, rid);
-        }
         if let Some(s) = navigate_slug {
             self.open_detail(&s);
             return;
@@ -715,7 +680,6 @@ impl App {
         if let Some(ep) = clicked_episode.or(do_play) {
             self.play_from_detail(ep);
         }
-        let _ = now;
     }
 }
 
@@ -778,71 +742,18 @@ fn synopsis_block(ui: &mut Ui, text: &str, width: f32, expanded: bool) -> Option
     None
 }
 
-fn season_field(ui: &mut Ui, current: &str, open: bool) -> egui::Response {
-    let reduced = ui
-        .ctx()
-        .data(|d| d.get_temp::<bool>(egui::Id::unique("reduced_motion")))
-        .unwrap_or(false);
-    let text = format!("Temporada: {current}");
-    let font = ty::medium(12.5);
-    let galley = ui
-        .painter()
-        .layout_no_wrap(text.clone(), font.clone(), theme::TEXT);
-    let w = (galley.size().x + 36.0).max(120.0);
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 34.0), Sense::click());
-    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
-    let hov = animations::hover_factor(ui, resp.id.with("sf-h"), resp.hovered() || open, reduced);
-    let p = ui.painter();
-    p.rect_filled(
-        rect,
-        theme::rounded(theme::R_MD),
-        theme::mix(theme::SURFACE_1, theme::SURFACE_2, hov),
-    );
-    p.rect_stroke(
-        rect,
-        theme::rounded(theme::R_MD),
-        Stroke::new(1.0, theme::mix(theme::LINE, theme::LINE_STRONG, hov)),
-        egui::StrokeKind::Inside,
-    );
-    let fg = theme::mix(theme::TEXT_SECONDARY, theme::TEXT, hov.max(0.6));
-    let g = ui.painter().layout_no_wrap(text, font, fg);
-    let gh = g.size().y;
-    ui.painter().galley(
-        egui::pos2(rect.left() + 12.0, rect.center().y - gh * 0.5),
-        g,
-        fg,
-    );
-    icons::paint(
-        ui.painter(),
-        if open {
-            icons::CHEVRON_UP
-        } else {
-            icons::CHEVRON_DOWN
-        },
-        egui::pos2(rect.right() - 15.0, rect.center().y),
-        14.0,
-        fg,
-    );
-    resp
-}
-
 /// Dibuja una fila de episodio y devuelve `(reproducir, alternar_visto)` según lo pulsado:
 /// el cuerpo de la fila reproduce el episodio y el botón circular de la derecha marca o
 /// desmarca el episodio como visto.
-#[allow(clippy::too_many_arguments)]
 fn render_episode_row(
     ui: &mut Ui,
     rect: Rect,
     anime_id: i64,
     ep: &EpisodeRef,
     prog: Option<&EpisodeProgressRow>,
-    reduced: bool,
-    images: &mut crate::services::images::ImageManager,
-    providers: &crate::providers::ProviderHub,
-    bus: &crate::core::events::EventBus,
-    now: f64,
+    env: &mut CardEnv,
 ) -> (bool, bool) {
-    let _ = now;
+    let reduced = env.reduced_motion;
     let watched = prog.map(|p| p.watched).unwrap_or(false);
     let id = egui::Id::unique(("ep_row", anime_id, ep.number));
     let resp = ui.interact(rect, id, Sense::click());
@@ -889,7 +800,15 @@ fn render_episode_row(
     };
     let zoom = 1.0 + 0.02 * hover;
     let scaled = Rect::from_center_size(thumb_rect.center(), thumb_rect.size() * zoom);
-    images.paint(ui, providers, bus, &thumb_url, scaled, theme::R_MD, 1.0);
+    env.images.paint(
+        ui,
+        env.providers,
+        env.bus,
+        &thumb_url,
+        scaled,
+        theme::R_MD,
+        1.0,
+    );
 
     let text_x = thumb_rect.right() + 16.0;
     let cy = rect.center().y;

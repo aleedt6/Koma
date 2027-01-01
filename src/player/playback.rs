@@ -153,7 +153,6 @@ pub struct PlayerSession {
     pub subtitle_tracks: Vec<TrackInfo>,
     pub audio_pref: Option<i64>,
     pub subtitle_pref: Option<i64>,
-    hwdec_applied: bool,
     /// Acción pendiente generada por un fallo de reproducción (la ejecuta la capa superior).
     pending_action: Option<AttemptAction>,
 
@@ -214,7 +213,6 @@ impl PlayerSession {
             subtitle_tracks: vec![],
             audio_pref: cfg.audio_track,
             subtitle_pref: cfg.subtitle_track,
-            hwdec_applied: cfg.hwdec,
             pending_action: None,
             skip_intervals: Vec::new(),
             skip_states: Vec::new(),
@@ -237,16 +235,6 @@ impl PlayerSession {
 
     fn mpv(&self) -> Option<Arc<Mpv>> {
         self.engine.mpv()
-    }
-
-    pub fn failed_servers(&self) -> &[String] {
-        &self.failed
-    }
-
-    /// Ajusta preferencias globales (se llaman cuando el usuario las cambia en Ajustes).
-    pub fn set_hwdec(&mut self, _enabled: bool) {
-        // hwdec se aplica al crear el motor; se marca para la próxima sesión.
-        self.hwdec_applied = _enabled;
     }
 
     // ------------------------------------------------------------ servidores
@@ -329,13 +317,6 @@ impl PlayerSession {
         }
     }
 
-    /// Etiqueta legible del servidor actual (para el menú de configuración).
-    pub fn current_server_label(&self) -> Option<String> {
-        self.current_embed
-            .as_ref()
-            .map(|e| format!("{} · {}", e.name, e.audio))
-    }
-
     /// Inicia (o continúa) la búsqueda del mejor servidor disponible.
     pub fn next_attempt(&mut self) -> AttemptAction {
         while let Some(embed) = self.pending.pop_front() {
@@ -402,7 +383,7 @@ impl PlayerSession {
 
     fn load_stream(&mut self, stream: ResolvedStream) {
         let Some(mpv) = self.mpv() else {
-            self.state = PlaybackState::Error("El motor de vídeo no está disponible.".into());
+            self.state = PlaybackState::Error("No se pudo iniciar el reproductor de vídeo.".into());
             return;
         };
         let start_secs = self.pending_resume.take().unwrap_or(0.0).max(0.0);
@@ -627,10 +608,9 @@ impl PlayerSession {
         let Some(mpv) = self.mpv() else {
             return;
         };
-        let Some(stream) = self.current_stream.as_ref() else {
+        if self.current_stream.is_none() {
             return;
-        };
-        let _ = stream;
+        }
         let count = mpv.get_i64("track-list/count").unwrap_or(0).clamp(0, 64);
         let mut audio = Vec::new();
         let mut subs = Vec::new();

@@ -125,10 +125,6 @@ impl AnimeDetail {
         self.episodes.iter().find(|e| e.number == number)
     }
 
-    pub fn max_episode(&self) -> Option<i32> {
-        self.episodes.iter().map(|e| e.number).max()
-    }
-
     /// Episodios ordenados por número (algunos proveedores los devuelven desordenados).
     pub fn sorted_episodes(&self) -> Vec<EpisodeRef> {
         let mut eps = self.episodes.clone();

@@ -257,7 +257,45 @@ cargo build --release
 Pruebas de aceptación y auditoría visual en `README.md`. Cualquier prueba no realizada debe
 indicarse explícitamente en la entrega.
 
-## 10. Skills de diseño
+## 10. Skills de diseño y simplificación
 
-Instaladas en `skills/` (ver `skills/README.md` con fuentes y licencias). Son conocimiento de
-diseño e interacción adaptado a egui/Rust; nunca cambian el stack ni introducen HTML/CSS/JS.
+- **Impeccable** (oficial): instalada con `npx impeccable install --providers=opencode --project`
+  en `.opencode/skills/impeccable/` y comando en `.opencode/commands/impeccable.md`. Se aplica
+  antes y después de tocar interfaz (`critique`, `audit`, `clarify`, `distill`, `polish`,
+  `harden`), adaptada a escritorio nativo: sin DOM, CSS ni navegador; la evidencia visual son
+  capturas reales de la app en ejecución (autopilot / perfil aislado).
+- **Code Simplification** (oficial): instalada con
+  `npx skills add addyosmani/agent-skills --skill code-simplification` en
+  `.agents/skills/code-simplification/` (registro en `skills-lock.json`). Se aplica al terminar
+  una funcionalidad y antes de completar cada tarea, preservando comportamiento y seguridad.
+- Referencias de diseño adicionales en `skills/` (ver `skills/README.md` con fuentes y
+  licencias). Ninguna skill cambia el stack ni introduce HTML/CSS/JS.
+
+## 11. Calidad de producto y anti-redundancia (permanente)
+
+Estas reglas se aplican a toda funcionalidad, pantalla, componente, texto o cambio futuro:
+
+- Todo elemento visible debe justificar su existencia.
+- Prioriza las necesidades del usuario frente a los detalles de implementación.
+- No expliques acciones evidentes por sí mismas.
+- Evita títulos, descripciones y textos de ayuda redundantes.
+- Nunca añadas texto solo para llenar espacio vacío.
+- Prefiere eliminar antes que reescribir contenido innecesario.
+- Evita relleno genérico de IA y lenguaje de marketing.
+- Mantén los diagnósticos técnicos en los registros (`koma.log`) o en vistas avanzadas.
+- Conserva los errores accionables, la accesibilidad y las advertencias esenciales.
+- Evita contenedores de interfaz innecesarios y complejidad decorativa.
+- Mantén un espaciado, alineación y jerarquía visual consistentes.
+- Elimina el código innecesario y evita la sobreingeniería.
+- Prefiere implementaciones legibles y mantenibles.
+- Nunca elimines comprobaciones de seguridad al simplificar (por ejemplo, la verificación
+  SHA-256 del instalador o la validación de metadatos).
+- Revisa las interfaces renderizadas después de cambiar componentes de UI.
+- Aplica Impeccable al crear o modificar interfaces.
+- Aplica Code Simplification después de implementar funcionalidad.
+- Realiza una revisión final de redundancias antes de completar cada tarea.
+
+Antes de conservar cualquier texto visible, comprueba si el usuario necesita conocerlo, si le
+ayuda a decidir o completar una acción, si previene un error relevante o si aporta información
+que aún no conoce. Si no, elimínalo. Los textos visibles van en español y sin referencias
+innecesarias a tecnologías, protocolos, archivos internos ni detalles de implementación.

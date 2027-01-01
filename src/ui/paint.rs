@@ -13,7 +13,6 @@ pub fn gradient_rect(painter: &Painter, rect: Rect, horizontal: bool, stops: &[(
     let mut mesh = Mesh::default();
     let mut stops_sorted: Vec<(f32, Color32)> = stops.to_vec();
     stops_sorted.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-    let n = stops_sorted.len();
     for (i, (t, color)) in stops_sorted.iter().enumerate() {
         let t = t.clamp(0.0, 1.0);
         let (a, b) = if horizontal {
@@ -39,7 +38,6 @@ pub fn gradient_rect(painter: &Painter, rect: Rect, horizontal: bool, stops: &[(
             mesh.add_triangle(base + 1, base + 3, base + 2);
         }
     }
-    let _ = n;
     painter.add(Shape::mesh(mesh));
 }
 

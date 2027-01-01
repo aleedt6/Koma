@@ -39,8 +39,6 @@ pub struct HomeData {
     pub hero: Option<DetailBundle>,
     pub latest: Vec<EpisodeRelease>,
     pub rows: Vec<HomeRow>,
-    #[serde(default)]
-    pub issues: Vec<String>,
 }
 
 fn dedupe_catalog(
@@ -144,9 +142,6 @@ fn query(order: &str, status: &str, page: u32) -> CatalogQuery {
 
 /// Carga completa de Inicio. Tolera fallos parciales: devuelve lo que haya funcionado.
 pub async fn load_home(providers: &ProviderHub) -> PResult<HomeData> {
-    let empty = |v: &BTreeSet<String>| v.is_empty();
-    let _ = empty;
-
     let q_air_pop_1 = query("popular", "emision", 1);
     let q_air_pop_2 = query("popular", "emision", 2);
     let q_air_score_1 = query("score", "emision", 1);
@@ -238,6 +233,10 @@ pub async fn load_home(providers: &ProviderHub) -> PResult<HomeData> {
         }
     }
 
+    if !issues.is_empty() {
+        tracing::debug!("Inicio con avisos parciales: {}", issues.join(" · "));
+    }
+
     let (latest, rows) = build_rows(
         hero.as_ref().map(|h| h.detail.slug.as_str()),
         latest_vec,
@@ -246,12 +245,7 @@ pub async fn load_home(providers: &ProviderHub) -> PResult<HomeData> {
         vec![t1, t2],
     );
 
-    Ok(HomeData {
-        hero,
-        latest,
-        rows,
-        issues,
-    })
+    Ok(HomeData { hero, latest, rows })
 }
 
 #[cfg(test)]

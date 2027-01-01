@@ -218,7 +218,7 @@ impl App {
         };
         let color = match toast.kind {
             ToastKind::Info => theme::TEXT,
-            ToastKind::Error => Color32::from_rgb(0xFF, 0xD9, 0xD3),
+            ToastKind::Error => theme::TOAST_ERROR_TEXT,
         };
         let icon = match toast.kind {
             ToastKind::Info => icons::INFO,
@@ -241,6 +241,7 @@ impl App {
                     .inner_margin(Margin::symmetric(14, 10))
                     .shadow(theme::shadow_soft())
                     .show(ui, |ui| {
+                        ui.set_max_width(560.0);
                         ui.horizontal(|ui| {
                             icons::paint(
                                 ui.painter(),
@@ -250,10 +251,13 @@ impl App {
                                 theme::with_alpha(color, alpha),
                             );
                             ui.add_space(20.0);
-                            ui.label(
-                                egui::RichText::new(&toast.text)
-                                    .font(ty::medium(13.0))
-                                    .color(theme::with_alpha(color, alpha)),
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(&toast.text)
+                                        .font(ty::medium(13.0))
+                                        .color(theme::with_alpha(color, alpha)),
+                                )
+                                .wrap(),
                             );
                         });
                     });
@@ -285,11 +289,11 @@ impl App {
             return;
         }
 
-        // Mismo orden que el overlay (`Foreground`), creado después: los desplegables
-        // (`ComboBox`) abren sus popups también en `Foreground` y, al abrirse, pasan por
-        // encima del modal. Con `Order::Tooltip` los popups quedaban ocultos detrás del
-        // modal y no se podía seleccionar ninguna opción.
-        let modal = egui::Area::new(egui::Id::unique("settings_modal"))
+        // El modal va en `Foreground` y se crea después del fondo (`Middle`): los
+        // desplegables (`ComboBox`) abren sus popups también en `Foreground` y, al
+        // abrirse, pasan por encima del modal. Con `Order::Tooltip` los popups quedaban
+        // ocultos detrás del modal y no se podía seleccionar ninguna opción.
+        egui::Area::new(egui::Id::unique("settings_modal"))
             .order(Order::Foreground)
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
             // Permite que el primer pase de medida use toda la altura disponible (el contenido
@@ -347,27 +351,19 @@ impl App {
 
                         // ---- Reproducción ----
                         section_title(ui, "Reproducción");
-                        setting_toggle(
-                            ui,
-                            "Movimiento reducido",
-                            "Desactiva las animaciones decorativas de la interfaz.",
-                            &mut self.cfg.reduced_motion,
-                        );
-                        setting_toggle(
-                            ui,
-                            "Reproducción automática",
-                            "Reproduce el siguiente episodio cuando termina el actual.",
-                            &mut self.cfg.autoplay_next,
-                        );
-                        ui.add_space(4.0);
-                        setting_row(ui, "Audio preferido", "Se elige al buscar servidores para cada episodio.", |ui| {
+                        setting_row(ui, "Movimiento reducido", None, |ui| {
+                            toggle(ui, "Movimiento reducido", &mut self.cfg.reduced_motion);
+                        });
+                        setting_row(ui, "Reproducción automática", None, |ui| {
+                            toggle(ui, "Reproducción automática", &mut self.cfg.autoplay_next);
+                        });
+                        setting_row(ui, "Audio preferido", None, |ui| {
                             let mut sel = usize::from(self.cfg.prefer_dub);
                             if segmented(ui, "cfg_audio", &["Subtitulado", "Doblado"], &mut sel) {
                                 self.cfg.prefer_dub = sel == 1;
                             }
                         });
-                        ui.add_space(2.0);
-                        setting_row(ui, "Servidor preferido", "Si falla, se cambia automáticamente a otro compatible.", |ui| {
+                        setting_row(ui, "Servidor preferido", None, |ui| {
                             let options = [
                                 ("auto", "Automático"),
                                 ("HLS", "HLS"),
@@ -385,72 +381,70 @@ impl App {
                                 .width(168.0)
                                 .show_ui(ui, |ui| {
                                     for (key, text) in options {
-                                        ui.selectable_value(&mut self.cfg.preferred_server, key.to_string(), text);
+                                        ui.selectable_value(
+                                            &mut self.cfg.preferred_server,
+                                            key.to_string(),
+                                            text,
+                                        );
                                     }
                                 });
                         });
 
-                        ui.add_space(14.0);
-                        section_title(ui, "Saltar contenido (AniSkip)");
-                        setting_skip_mode(
-                            ui,
-                            "Openings",
-                            "Saltar el opening con AniSkip.",
-                            &mut self.cfg.skip_openings,
-                        );
-                        setting_skip_mode(
-                            ui,
-                            "Endings",
-                            "Saltar el ending con AniSkip.",
-                            &mut self.cfg.skip_endings,
-                        );
-                        setting_skip_mode(
-                            ui,
-                            "Recapitulaciones",
-                            "Saltar el resumen inicial si existe.",
-                            &mut self.cfg.skip_recaps,
-                        );
+                        ui.add_space(8.0);
+                        section_title(ui, "Saltar contenido");
+                        setting_skip_mode(ui, "Openings", &mut self.cfg.skip_openings);
+                        setting_skip_mode(ui, "Endings", &mut self.cfg.skip_endings);
+                        setting_skip_mode(ui, "Recapitulaciones", &mut self.cfg.skip_recaps);
 
-                        ui.add_space(14.0);
+                        ui.add_space(8.0);
                         section_title(ui, "Rendimiento");
-                        setting_toggle(
+                        setting_row(
                             ui,
                             "Decodificación por hardware",
-                            "Usa la GPU cuando está disponible. Se aplica al reiniciar la aplicación.",
-                            &mut self.cfg.hwdec,
+                            Some("Se aplica al reiniciar."),
+                            |ui| {
+                                toggle(ui, "Decodificación por hardware", &mut self.cfg.hwdec);
+                            },
                         );
-                        ui.add_space(4.0);
-                        setting_row(ui, "Caché de imágenes en memoria", "Límite de texturas en RAM; las menos usadas se liberan.", |ui| {
+                        setting_row(ui, "Caché de imágenes en memoria", None, |ui| {
                             egui::ComboBox::from_id_salt("cfg_mem")
                                 .selected_text(format!("{} MB", self.cfg.image_cache_mb))
                                 .width(168.0)
                                 .show_ui(ui, |ui| {
                                     for mb in [64usize, 128, 256, 512] {
-                                        ui.selectable_value(&mut self.cfg.image_cache_mb, mb, format!("{mb} MB"));
+                                        ui.selectable_value(
+                                            &mut self.cfg.image_cache_mb,
+                                            mb,
+                                            format!("{mb} MB"),
+                                        );
                                     }
                                 });
                         });
-                        ui.add_space(2.0);
-                        setting_row(ui, "Descargas simultáneas", "Número máximo de imágenes descargándose a la vez.", |ui| {
+                        setting_row(ui, "Descargas simultáneas", None, |ui| {
                             egui::ComboBox::from_id_salt("cfg_dl")
                                 .selected_text(self.cfg.max_downloads.to_string())
                                 .width(168.0)
                                 .show_ui(ui, |ui| {
                                     for n in [4usize, 6, 8, 10] {
-                                        ui.selectable_value(&mut self.cfg.max_downloads, n, n.to_string());
+                                        ui.selectable_value(
+                                            &mut self.cfg.max_downloads,
+                                            n,
+                                            n.to_string(),
+                                        );
                                     }
                                 });
                         });
 
-                        ui.add_space(14.0);
-                        section_title(ui, "Datos");
-                        setting_row(ui, "Caché local", "Imágenes descargadas y respuestas guardadas en disco.", |ui| {
-                            if Button::secondary("Limpiar caché").height(34.0).show(ui).clicked() {
-                                let n = self.paths.clear_image_cache();
-                                let m = self.db.clear_response_cache().unwrap_or(0);
-                                self.cache_note = Some(format!(
-                                    "Caché eliminada: {n} imágenes y {m} respuestas guardadas."
-                                ));
+                        ui.add_space(8.0);
+                        section_title_with_action(ui, "Datos", |ui| {
+                            if Button::secondary("Limpiar caché").height(32.0).show(ui).clicked()
+                            {
+                                let images = self.paths.clear_image_cache();
+                                let responses = self.db.clear_response_cache().unwrap_or(0);
+                                tracing::debug!(
+                                    "caché local eliminada: {images} imágenes, {responses} respuestas"
+                                );
+                                self.cache_note = Some("Caché eliminada.".into());
                             }
                         });
                         if let Some(note) = &self.cache_note {
@@ -462,12 +456,11 @@ impl App {
                         }
 
                         // ---- Actualizaciones (GitHub Releases) ----
-                        ui.add_space(14.0);
-                        section_title(ui, "Actualizaciones");
+                        ui.add_space(8.0);
                         let (status_text, status_color, can_check, can_install) =
                             match &self.update.status {
                                 UpdateStatus::Idle => (
-                                    format!("Versión instalada: {APP_VERSION}."),
+                                    String::new(),
                                     theme::TEXT_MUTED,
                                     true,
                                     false,
@@ -479,16 +472,13 @@ impl App {
                                     false,
                                 ),
                                 UpdateStatus::UpToDate => (
-                                    format!("Al día · versión {APP_VERSION} instalada."),
+                                    "Al día.".to_string(),
                                     theme::TEXT_MUTED,
                                     true,
                                     false,
                                 ),
                                 UpdateStatus::Available(info) => (
-                                    format!(
-                                        "Nueva versión {} disponible (instalada {APP_VERSION}).",
-                                        info.version
-                                    ),
+                                    format!("Nueva versión {} disponible.", info.version),
                                     theme::ACCENT_HOVER,
                                     true,
                                     true,
@@ -507,41 +497,35 @@ impl App {
                                     false,
                                 ),
                                 UpdateStatus::Installing => (
-                                    "Instalando la actualización y reiniciando Koma…".to_string(),
+                                    "Instalando actualización y reiniciando Koma…".to_string(),
                                     theme::TEXT_SECONDARY,
                                     false,
                                     false,
                                 ),
-                                UpdateStatus::Error(e) => (
-                                    format!("No se pudo actualizar: {e}"),
-                                    theme::DANGER,
-                                    true,
-                                    false,
-                                ),
+                                UpdateStatus::Error(e) => {
+                                    (e.clone(), theme::DANGER, true, false)
+                                }
                             };
-                        let btn_check = Button::secondary("Buscar actualizaciones").height(34.0);
-                        let btn_install = Button::primary("Instalar actualización").height(34.0);
+                        let btn_check = Button::secondary("Buscar actualizaciones").height(32.0);
+                        let btn_install = Button::primary("Instalar actualización").height(32.0);
                         let mut do_check = false;
                         let mut do_install = false;
-                        setting_row(
-                            ui,
-                            "Actualizaciones",
-                            "Se busca al iniciar. El instalador se verifica (SHA-256) antes de ejecutarse.",
-                            |ui| {
-                                if can_install {
-                                    if btn_install.show(ui).clicked() {
-                                        do_install = true;
-                                    }
-                                } else if btn_check.enabled(can_check).show(ui).clicked() {
-                                    do_check = true;
+                        section_title_with_action(ui, "Actualizaciones", |ui| {
+                            if can_install {
+                                if btn_install.show(ui).clicked() {
+                                    do_install = true;
                                 }
-                            },
-                        );
-                        ui.label(
-                            egui::RichText::new(&status_text)
-                                .font(ty::regular(12.0))
-                                .color(status_color),
-                        );
+                            } else if btn_check.enabled(can_check).show(ui).clicked() {
+                                do_check = true;
+                            }
+                        });
+                        if !status_text.is_empty() {
+                            ui.label(
+                                egui::RichText::new(&status_text)
+                                    .font(ty::regular(12.0))
+                                    .color(status_color),
+                            );
+                        }
                         if do_install {
                             self.install_update();
                         } else if do_check {
@@ -558,8 +542,10 @@ impl App {
                                 Stroke::new(1.0, theme::LINE),
                             );
                             ui.add_space(10.0);
-                            ui.horizontal(|ui| {
-                                ui.vertical(|ui| {
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(CONTENT_W, 38.0),
+                                Layout::left_to_right(Align::Center),
+                                |ui| {
                                     ui.label(
                                         egui::RichText::new(format!(
                                             "{} {APP_VERSION}",
@@ -568,27 +554,21 @@ impl App {
                                         .font(ty::medium(12.5))
                                         .color(theme::TEXT_SECONDARY),
                                     );
-                                    let info = self
-                                        .libmpv_info
-                                        .clone()
-                                        .unwrap_or_else(|| "libmpv no disponible".into());
-                                    ui.label(
-                                        egui::RichText::new(info)
-                                            .font(ty::regular(11.5))
-                                            .color(theme::TEXT_MUTED),
-                                    );
-                                });
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if Button::primary("Listo").min_width(96.0).show(ui).clicked() {
-                                        self.settings_open = false;
-                                    }
-                                });
-                            });
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if Button::primary("Listo")
+                                            .min_width(96.0)
+                                            .show(ui)
+                                            .clicked()
+                                        {
+                                            self.settings_open = false;
+                                        }
+                                    });
+                                },
+                            );
                         });
                     });
             });
 
-        let _ = modal;
         // Guardar preferencias si cambiaron en este frame.
         if self.cfg != before {
             self.cfg.clamp();
@@ -607,20 +587,67 @@ fn section_title(ui: &mut Ui, text: &str) {
             .font(ty::semibold(12.5))
             .color(theme::TEXT_MUTED),
     );
-    ui.add_space(4.0);
+    ui.add_space(2.0);
 }
 
-fn setting_row(ui: &mut Ui, title: &str, desc: &str, control: impl FnOnce(&mut Ui)) {
-    setting_row_left(ui, title, desc, 380.0, control);
+fn section_title_with_action(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), Sense::hover());
+    ui.painter().text(
+        egui::pos2(rect.left(), rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        title,
+        ty::semibold(12.5),
+        theme::TEXT_MUTED,
+    );
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(Layout::right_to_left(Align::Center)),
+    );
+    add(&mut child);
+    ui.add_space(2.0);
 }
 
-fn setting_skip_mode(
-    ui: &mut Ui,
-    title: &str,
-    desc: &str,
-    mode: &mut crate::core::config::SkipMode,
-) {
-    setting_row_left(ui, title, desc, 286.0, |ui| {
+fn setting_row(ui: &mut Ui, title: &str, desc: Option<&str>, control: impl FnOnce(&mut Ui)) {
+    let row_h = if desc.is_some() { 42.0 } else { 36.0 };
+    ui.allocate_ui_with_layout(
+        Vec2::new(ui.available_width(), row_h),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            if let Some(desc) = desc {
+                ui.allocate_ui_with_layout(
+                    Vec2::new(380.0, row_h),
+                    Layout::top_down(Align::LEFT),
+                    |ui| {
+                        ui.add_space(2.0);
+                        ui.label(
+                            egui::RichText::new(title)
+                                .font(ty::medium(13.5))
+                                .color(theme::TEXT),
+                        );
+                        ui.label(
+                            egui::RichText::new(desc)
+                                .font(ty::regular(12.0))
+                                .color(theme::TEXT_MUTED),
+                        );
+                    },
+                );
+            } else {
+                ui.label(
+                    egui::RichText::new(title)
+                        .font(ty::medium(13.5))
+                        .color(theme::TEXT),
+                );
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                control(ui);
+            });
+        },
+    );
+}
+
+fn setting_skip_mode(ui: &mut Ui, title: &str, mode: &mut crate::core::config::SkipMode) {
+    setting_row(ui, title, None, |ui| {
         let mut sel = mode.index();
         if segmented(
             ui,
@@ -631,72 +658,6 @@ fn setting_skip_mode(
             *mode = crate::core::config::SkipMode::from_index(sel);
         }
     });
-}
-
-fn setting_row_left(
-    ui: &mut Ui,
-    title: &str,
-    desc: &str,
-    left_w: f32,
-    control: impl FnOnce(&mut Ui),
-) {
-    ui.allocate_ui_with_layout(
-        Vec2::new(ui.available_width(), 48.0),
-        Layout::left_to_right(Align::Center),
-        |ui| {
-            ui.allocate_ui_with_layout(
-                Vec2::new(left_w, 46.0),
-                Layout::top_down(Align::LEFT),
-                |ui| {
-                    ui.add_space(4.0);
-                    ui.label(
-                        egui::RichText::new(title)
-                            .font(ty::medium(13.5))
-                            .color(theme::TEXT),
-                    );
-                    ui.label(
-                        egui::RichText::new(desc)
-                            .font(ty::regular(12.0))
-                            .color(theme::TEXT_MUTED),
-                    );
-                },
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                control(ui);
-            });
-        },
-    );
-    ui.add_space(6.0);
-}
-
-fn setting_toggle(ui: &mut Ui, title: &str, desc: &str, value: &mut bool) {
-    ui.allocate_ui_with_layout(
-        Vec2::new(ui.available_width(), 48.0),
-        Layout::left_to_right(Align::Center),
-        |ui| {
-            ui.allocate_ui_with_layout(
-                Vec2::new(380.0, 46.0),
-                Layout::top_down(Align::LEFT),
-                |ui| {
-                    ui.add_space(4.0);
-                    ui.label(
-                        egui::RichText::new(title)
-                            .font(ty::medium(13.5))
-                            .color(theme::TEXT),
-                    );
-                    ui.label(
-                        egui::RichText::new(desc)
-                            .font(ty::regular(12.0))
-                            .color(theme::TEXT_MUTED),
-                    );
-                },
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                toggle(ui, title, value);
-            });
-        },
-    );
-    ui.add_space(6.0);
 }
 
 #[cfg(test)]
@@ -799,7 +760,7 @@ mod tests {
                                         toggle_rect.set(row.inner);
                                         ui.add_space(6.0);
                                         // Fila con desplegable.
-                                        let row = ui.allocate_ui_with_layout(
+                                        ui.allocate_ui_with_layout(
                                             Vec2::new(ui.available_width(), 48.0),
                                             Layout::left_to_right(Align::Center),
                                             |ui| {
@@ -848,7 +809,6 @@ mod tests {
                                                 .inner
                                             },
                                         );
-                                        let _ = row;
                                         // Relleno para forzar el desplazamiento interno del modal.
                                         for k in 0..14 {
                                             ui.allocate_ui_with_layout(

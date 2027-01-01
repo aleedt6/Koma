@@ -25,6 +25,19 @@ pub const ACCENT_PRESSED: Color32 = Color32::from_rgb(0xCC, 0x47, 0x33);
 pub const DANGER: Color32 = Color32::from_rgb(0xE5, 0x6B, 0x5E);
 pub const SUCCESS: Color32 = Color32::from_rgb(0x74, 0xB9, 0x8C);
 
+/// Botón primario claro (texto oscuro) y sus estados.
+pub const PRIMARY_BG: Color32 = TEXT;
+pub const PRIMARY_HOVER: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF);
+pub const PRIMARY_PRESSED: Color32 = Color32::from_rgb(0xC9, 0xC4, 0xBB);
+/// Superficies oscuras translúcidas sobre vídeo (OSD, saltar, siguiente episodio).
+pub const MEDIA_SURFACE: Color32 = Color32::from_rgb(12, 12, 14);
+pub const MEDIA_SURFACE_DEEP: Color32 = Color32::from_rgb(10, 10, 12);
+pub const MEDIA_CHROME_BUTTON: Color32 = Color32::from_rgb(24, 24, 28);
+/// Sombra cálida del fondo en héroe/ficha sin banner.
+pub const WARM_SHADE: Color32 = Color32::from_rgb(0x14, 0x0E, 0x0D);
+/// Texto de error sobre avisos (toast) oscuros.
+pub const TOAST_ERROR_TEXT: Color32 = Color32::from_rgb(0xFF, 0xD9, 0xD3);
+
 /// Línea sutil (7 % blanco).
 pub const LINE: Color32 = Color32::from_rgba_premultiplied(18, 18, 18, 18);
 /// Línea de énfasis (13 % blanco).
@@ -114,6 +127,17 @@ pub fn shadow_popup() -> Shadow {
         spread: 0,
         color: Color32::from_black_alpha(160),
     }
+}
+
+/// Márgenes laterales y ancho útil del contenido centrado (máximo `CONTENT_MAX_WIDTH`).
+/// Todas las pantallas comparten esta misma geometría.
+pub fn content_metrics(width: f32) -> (f32, f32) {
+    let side = if width > CONTENT_MAX_WIDTH + 2.0 * SIDE_PADDING {
+        (width - CONTENT_MAX_WIDTH) * 0.5
+    } else {
+        SIDE_PADDING
+    };
+    (side, (width - 2.0 * side).max(240.0))
 }
 
 /// Instala tema oscuro, estilos de widgets y tipografía base de egui.

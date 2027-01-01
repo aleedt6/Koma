@@ -126,10 +126,6 @@ impl Config {
             self.preferred_server = "auto".into();
         }
     }
-
-    pub fn prefers_dub(&self) -> bool {
-        self.prefer_dub
-    }
 }
 
 #[cfg(test)]

@@ -9,8 +9,6 @@ pub mod screens;
 pub mod theme;
 pub mod typography;
 
-pub use theme as t;
-
 /// Instala tipografía, iconos y tema visual en el contexto de egui.
 pub fn install(ctx: &egui::Context) {
     typography::install(ctx);

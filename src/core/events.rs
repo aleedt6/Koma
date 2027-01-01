@@ -59,7 +59,6 @@ pub enum AppEvent {
     /// Tiempos de salto de AniSkip para el episodio en reproducción.
     SkipTimes {
         session_id: u64,
-        request_id: u64,
         result: Result<Vec<SkipInterval>, String>,
     },
     /// Metadatos (embeds) del siguiente episodio precargados durante la cuenta atrás.

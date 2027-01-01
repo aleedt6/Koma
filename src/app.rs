@@ -7,7 +7,7 @@ use crate::database::{
     AnimeMarkContext, AnimeStateRow, CacheTable, ContinueItem, Database, EpisodeMark,
     EpisodeProgressRow, Favorite, ProgressUpdate,
 };
-use crate::models::{CatalogItem, DetailBundle, EpisodeRef, EpisodeRelease};
+use crate::models::{CatalogItem, DetailBundle, EpisodeRef};
 use crate::player::playback::{
     AttemptAction, EpisodeContext, PlaybackState, PlayerSession, SessionSignals,
 };
@@ -115,8 +115,6 @@ pub struct HomeState {
     pub data: Option<Arc<HomeData>>,
     pub loading: bool,
     pub error: Option<String>,
-    pub hero_index: usize,
-    pub refresh_after: Option<Instant>,
 }
 
 // ------------------------------------------------------------------ Explorar
@@ -186,11 +184,7 @@ pub struct ExploreState {
     pub focus_search: bool,
     pub open_filter: Option<FilterKind>,
     pub scroll_reset: bool,
-    pub last_query: Option<CatalogQuery>,
-    pub last_combined: bool,
-    pub last_text: String,
     pub initialized: bool,
-    pub near_bottom: bool,
 }
 
 impl Default for ExploreState {
@@ -213,11 +207,7 @@ impl Default for ExploreState {
             focus_search: false,
             open_filter: None,
             scroll_reset: false,
-            last_query: None,
-            last_combined: false,
-            last_text: String::new(),
             initialized: false,
-            near_bottom: false,
         }
     }
 }
@@ -418,7 +408,6 @@ pub struct PlayerUiState {
     pub seek_hover: Option<f64>,
     pub osd: Option<PlayerOsd>,
     pub pending_click_at: Option<f64>,
-    pub was_playing_menu: bool,
     /// Acumuladores de rueda del ratón (líneas y puntos) para no multiplicar una muesca.
     pub wheel_line_accum: f32,
     pub wheel_point_accum: f32,
@@ -447,7 +436,6 @@ impl PlayerUiState {
             seek_hover: None,
             osd: None,
             pending_click_at: None,
-            was_playing_menu: false,
             wheel_line_accum: 0.0,
             wheel_point_accum: 0.0,
             skip_anim: Anim::new(0.0),
@@ -546,9 +534,6 @@ pub struct UpdateState {
     pub status: UpdateStatus,
     /// Ya se hizo la comprobación automática de esta sesión.
     pub auto_checked: bool,
-    /// La comprobación en curso la pidió el usuario (los errores se muestran).
-    pub manual: bool,
-    pub last_checked_at: Option<f64>,
 }
 
 // ------------------------------------------------------------------ Toast / Shell
@@ -600,7 +585,6 @@ pub struct App {
     pub images: ImageManager,
     pub engine: Option<Arc<PlayerEngine>>,
     pub engine_error: Option<String>,
-    pub libmpv_info: Option<String>,
 
     pub tab: Tab,
     pub route: Route,
@@ -640,10 +624,10 @@ impl App {
                 tracing::error!("no se pudo abrir SQLite ({}): {e}", paths.db_path.display());
                 (
                     Arc::new(Database::open_in_memory().expect("SQLite en memoria")),
-                    Some(format!(
-                        "No se pudo abrir la base de datos ({}). El progreso no se guardará en disco.",
-                        e
-                    )),
+                    Some(
+                        "No se pudo abrir la base de datos. El progreso no se guardará en disco."
+                            .to_string(),
+                    ),
                 )
             }
         };
@@ -665,7 +649,8 @@ impl App {
         );
 
         // Motor de vídeo (libmpv + OpenGL). Si falla, la app sigue funcionando para el catálogo.
-        let (engine, engine_error) = match (&cc.gl, &cc.get_proc_address) {
+        // El detalle técnico va al registro; la interfaz muestra un mensaje comprensible.
+        let (engine, engine_detail) = match (&cc.gl, &cc.get_proc_address) {
             (Some(gl), Some(proc)) => {
                 match PlayerEngine::new(gl.clone(), proc.clone(), ctx.clone(), cfg.hwdec) {
                     Ok(e) => (Some(Arc::new(e)), None),
@@ -674,14 +659,21 @@ impl App {
             }
             _ => (
                 None,
-                Some("eframe no proporcionó un contexto OpenGL (glow).".to_string()),
+                Some("eframe no proporcionó un contexto OpenGL".into()),
             ),
         };
-        let libmpv_info = if engine.is_some() {
-            crate::player::renderer::libmpv_info()
-        } else {
-            None
-        };
+        if let Some(detail) = &engine_detail {
+            tracing::error!("motor de vídeo no disponible: {detail}");
+        }
+        let engine_error = engine_detail.map(|_| {
+            "No se pudo iniciar el reproductor de vídeo. Reinstala Koma para restaurar sus componentes."
+                .to_string()
+        });
+        if engine.is_some() {
+            if let Some(info) = crate::player::renderer::libmpv_info() {
+                tracing::info!("motor de vídeo: {info}");
+            }
+        }
 
         // Caché de Inicio (se muestra al instante y se refresca en segundo plano).
         let cached_home = db
@@ -693,8 +685,6 @@ impl App {
             data: cached_home.map(Arc::new),
             loading: true,
             error: None,
-            hero_index: 0,
-            refresh_after: None,
         };
         let mut app = Self {
             ctx,
@@ -709,7 +699,6 @@ impl App {
             images,
             engine,
             engine_error,
-            libmpv_info,
             tab,
             route: tab.route(),
             home,
@@ -734,9 +723,6 @@ impl App {
         };
         if let Some(err) = app.db_error.clone() {
             app.toast(err, ToastKind::Error);
-        }
-        if let Some(err) = app.engine_error.clone() {
-            tracing::warn!("motor de vídeo no disponible: {err}");
         }
         tracing::info!(
             "Koma listo: sección inicial {:?}, motor libmpv: {}",
@@ -768,7 +754,6 @@ impl App {
             return;
         }
         self.update.status = UpdateStatus::Checking;
-        self.update.manual = manual;
         let http = crate::services::network::HttpClient::new();
         let bus = self.bus.clone();
         self.rt.spawn(async move {
@@ -905,9 +890,6 @@ impl App {
         let rid = self.next_request();
         self.explore.request_id = rid;
         self.explore.pending = false;
-        self.explore.last_query = Some(query.clone());
-        self.explore.last_combined = combined;
-        self.explore.last_text = text.clone();
         if reset {
             self.explore.loading = true;
             self.explore.loading_more = false;
@@ -916,7 +898,6 @@ impl App {
             self.explore.scroll_reset = true;
             self.explore.has_next = false;
             self.explore.loaded_page = 1;
-            self.explore.near_bottom = false;
         } else {
             self.explore.loading_more = true;
             self.explore.load_more_error = None;
@@ -1064,10 +1045,13 @@ impl App {
                     ToastKind::Info,
                 );
             }
-            Err(e) => self.toast(
-                format!("No se pudo actualizar Mi lista: {e}"),
-                ToastKind::Error,
-            ),
+            Err(e) => {
+                tracing::error!("no se pudo actualizar Mi lista: {e}");
+                self.toast(
+                    "No se pudo actualizar Mi lista. Inténtalo de nuevo.",
+                    ToastKind::Error,
+                );
+            }
         }
     }
 
@@ -1132,8 +1116,9 @@ impl App {
             .map(|p| p.watched)
             .unwrap_or(false);
         if let Err(e) = self.set_detail_episodes_watched(&[episode], !watched_now) {
+            tracing::error!("no se pudo actualizar el episodio: {e}");
             self.toast(
-                format!("No se pudo actualizar el episodio: {e}"),
+                "No se pudo actualizar el episodio. Inténtalo de nuevo.",
                 ToastKind::Error,
             );
         }
@@ -1148,18 +1133,22 @@ impl App {
             .unwrap_or_default();
         match self.set_detail_episodes_watched(&numbers, watched) {
             Ok(n) if n > 0 => {
+                let count = crate::ui::components::episodes_count_label(n as i32);
                 let msg = if watched {
-                    format!("Temporada marcada como vista · {n} episodios")
+                    format!("Temporada marcada como vista · {count}")
                 } else {
-                    format!("Temporada desmarcada · {n} episodios")
+                    format!("Temporada desmarcada · {count}")
                 };
                 self.toast(msg, ToastKind::Info);
             }
             Ok(_) => {}
-            Err(e) => self.toast(
-                format!("No se pudo actualizar la temporada: {e}"),
-                ToastKind::Error,
-            ),
+            Err(e) => {
+                tracing::error!("no se pudo actualizar la temporada: {e}");
+                self.toast(
+                    "No se pudo actualizar la temporada. Inténtalo de nuevo.",
+                    ToastKind::Error,
+                );
+            }
         }
     }
 
@@ -1289,8 +1278,8 @@ impl App {
             let msg = self
                 .engine_error
                 .clone()
-                .unwrap_or_else(|| "libmpv no está disponible.".into());
-            self.toast(format!("No se puede reproducir: {msg}"), ToastKind::Error);
+                .unwrap_or_else(|| "No se pudo iniciar el reproductor de vídeo.".into());
+            self.toast(msg, ToastKind::Error);
             return;
         };
         // Cancelar la consulta de AniSkip de la sesión anterior (solicitud obsoleta).
@@ -1340,7 +1329,6 @@ impl App {
         let providers = self.providers.clone();
         let db = self.db.clone();
         let bus = self.bus.clone();
-        let request_id = self.next_request();
         self.skip_task = Some(self.rt.spawn(async move {
             let result = crate::services::skip::load_skip_times(
                 &providers,
@@ -1353,7 +1341,6 @@ impl App {
             .await;
             bus.send(AppEvent::SkipTimes {
                 session_id: req.session_id,
-                request_id,
                 result,
             });
         }));
@@ -1625,11 +1612,6 @@ impl App {
         }
     }
 
-    /// Reproduce directamente un episodio recién publicado (fila "Últimos episodios").
-    pub fn play_release(&mut self, release: &EpisodeRelease) {
-        self.play_external(&release.anime_slug, release.number);
-    }
-
     /// Abre un episodio desde fuera de la ficha (Continuar viendo / Últimos episodios):
     /// obtiene la ficha en segundo plano y la reproduce dejándola como origen del reproductor.
     pub fn play_external(&mut self, slug_in: &str, episode: i32) {
@@ -1884,12 +1866,7 @@ impl App {
                     self.handle_attempt(session_id, a);
                 }
             }
-            AppEvent::SkipTimes {
-                session_id,
-                request_id,
-                result,
-            } => {
-                let _ = request_id;
+            AppEvent::SkipTimes { session_id, result } => {
                 if let Some(p) = self.player.as_mut() {
                     if p.session.session_id == session_id {
                         match result {
@@ -1930,38 +1907,33 @@ impl App {
                 let ctx = self.ctx.clone();
                 self.images.on_loaded(&ctx, &url, result);
             }
-            AppEvent::UpdateChecked { manual, result } => {
-                self.update.manual = manual;
-                match result {
-                    Ok(Some(info)) => {
-                        let version = info.version.to_string();
-                        self.update.status = UpdateStatus::Available(info);
-                        self.update.last_checked_at = Some(self.last_frame_time);
-                        if !manual {
-                            self.toast(
-                                format!(
-                                    "Nueva versión {version} disponible · Ajustes › Actualizaciones"
-                                ),
-                                ToastKind::Info,
-                            );
-                        }
-                    }
-                    Ok(None) => {
-                        // El estado «Al día» se refleja en la propia sección de Ajustes; no hace
-                        // falta un aviso emergente adicional.
-                        self.update.status = UpdateStatus::UpToDate;
-                        self.update.last_checked_at = Some(self.last_frame_time);
-                    }
-                    Err(e) => {
-                        if manual {
-                            self.update.status = UpdateStatus::Error(e);
-                        } else {
-                            // Comprobación silenciosa fallida (sin red, etc.): no molestar.
-                            self.update.status = UpdateStatus::Idle;
-                        }
+            AppEvent::UpdateChecked { manual, result } => match result {
+                Ok(Some(info)) => {
+                    let version = info.version.to_string();
+                    self.update.status = UpdateStatus::Available(info);
+                    if !manual {
+                        self.toast(
+                            format!(
+                                "Nueva versión {version} disponible · Ajustes › Actualizaciones"
+                            ),
+                            ToastKind::Info,
+                        );
                     }
                 }
-            }
+                Ok(None) => {
+                    // El estado «Al día» se refleja en la propia sección de Ajustes; no hace
+                    // falta un aviso emergente adicional.
+                    self.update.status = UpdateStatus::UpToDate;
+                }
+                Err(e) => {
+                    if manual {
+                        self.update.status = UpdateStatus::Error(e);
+                    } else {
+                        // Comprobación silenciosa fallida (sin red, etc.): no molestar.
+                        self.update.status = UpdateStatus::Idle;
+                    }
+                }
+            },
             AppEvent::UpdateProgress { done, total } => {
                 if matches!(self.update.status, UpdateStatus::Downloading { .. }) {
                     self.update.status = UpdateStatus::Downloading { done, total };
@@ -1985,9 +1957,10 @@ impl App {
                             self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                         }
                         Err(e) => {
-                            self.update.status = UpdateStatus::Error(format!(
-                                "No se pudo iniciar el instalador: {e}"
-                            ));
+                            tracing::error!("no se pudo iniciar el instalador: {e}");
+                            self.update.status = UpdateStatus::Error(
+                                "No se pudo iniciar el instalador. Inténtalo de nuevo.".into(),
+                            );
                         }
                     }
                 }

@@ -5,27 +5,37 @@ use crate::app::{App, FilterKind};
 use crate::providers::animeav1::{CATEGORIES, GENRES, MAX_YEAR, MIN_YEAR, ORDERS, STATUSES};
 use crate::ui::components::{self, menu_item, Button, CardEnv};
 use crate::ui::{animations, icons, paint, theme, typography as ty};
-use egui::{Align, CursorIcon, Layout, Rect, ScrollArea, Sense, Stroke, Ui, Vec2};
+use egui::{Align, Layout, Rect, ScrollArea, Sense, Ui, Vec2};
 
 const GRID_MIN_CARD: f32 = 164.0;
 const GRID_GAP_X: f32 = 20.0;
 const GRID_GAP_Y: f32 = 24.0;
 
-pub fn label_for(options: &[(&'static str, &'static str)], slug: &str) -> Option<&'static str> {
+fn label_for(options: &[(&'static str, &'static str)], slug: &str) -> Option<&'static str> {
     options.iter().find(|(k, _)| *k == slug).map(|(_, l)| *l)
 }
 
-impl App {
-    fn side_and_width(width: f32) -> (f32, f32) {
-        let side = if width > theme::CONTENT_MAX_WIDTH + 2.0 * theme::SIDE_PADDING {
-            (width - theme::CONTENT_MAX_WIDTH) * 0.5
-        } else {
-            theme::SIDE_PADDING
-        };
-        let cw = (width - 2.0 * side).max(240.0);
-        (side, cw)
+/// Opciones de filtro de texto («Todos» + catálogo real). Devuelve si cambió la selección.
+fn string_filter_options(
+    ui: &mut Ui,
+    options: &[(&'static str, &'static str)],
+    current: &mut String,
+) -> bool {
+    let mut chosen = false;
+    if menu_item(ui, "Todos", current.is_empty(), None) {
+        current.clear();
+        chosen = true;
     }
+    for (slug, label) in options {
+        if menu_item(ui, label, current == *slug, None) {
+            *current = (*slug).to_string();
+            chosen = true;
+        }
+    }
+    chosen
+}
 
+impl App {
     pub fn view_explore(&mut self, ui: &mut Ui) {
         let now = ui.input(|i| i.time);
         let reduced = self.cfg.reduced_motion;
@@ -40,7 +50,7 @@ impl App {
         }
 
         let width = ui.available_width();
-        let (side, cw) = Self::side_and_width(width);
+        let (side, cw) = theme::content_metrics(width);
 
         // ---------------------------------------------------------- cabecera
         let mut open_anchor: Option<(FilterKind, Rect)> = None;
@@ -102,7 +112,7 @@ impl App {
                             ui,
                             "explore_search",
                             &mut self.explore.query,
-                            "Buscar anime por título, romaji o inglés…",
+                            "Buscar anime…",
                             search_w,
                             44.0,
                             req_focus,
@@ -123,106 +133,57 @@ impl App {
                         // Filtros compactos (se envuelven en ventanas estrechas o con zoom alto).
                         ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
-                            let filters = &self.explore.filters;
-                            // Género
-                            let genre_label = label_for(GENRES, &filters.genre);
-                            let r = filter_field(
-                                ui,
-                                "Género",
-                                genre_label,
-                                self.explore.open_filter == Some(FilterKind::Genre),
-                            );
-                            if r.clicked() {
-                                self.explore.open_filter =
-                                    if self.explore.open_filter == Some(FilterKind::Genre) {
-                                        None
-                                    } else {
-                                        Some(FilterKind::Genre)
-                                    };
-                            }
-                            if self.explore.open_filter == Some(FilterKind::Genre) {
-                                open_anchor = Some((FilterKind::Genre, r.rect));
-                            }
-                            // Año
-                            let year_label = filters.year.map(|y| y.to_string());
-                            let r = filter_field(
-                                ui,
-                                "Año",
-                                year_label.as_deref(),
-                                self.explore.open_filter == Some(FilterKind::Year),
-                            );
-                            if r.clicked() {
-                                self.explore.open_filter =
-                                    if self.explore.open_filter == Some(FilterKind::Year) {
-                                        None
-                                    } else {
-                                        Some(FilterKind::Year)
-                                    };
-                            }
-                            if self.explore.open_filter == Some(FilterKind::Year) {
-                                open_anchor = Some((FilterKind::Year, r.rect));
-                            }
-                            // Estado
-                            let status_label = label_for(STATUSES, &filters.status);
-                            let r = filter_field(
-                                ui,
-                                "Estado",
-                                status_label,
-                                self.explore.open_filter == Some(FilterKind::Status),
-                            );
-                            if r.clicked() {
-                                self.explore.open_filter =
-                                    if self.explore.open_filter == Some(FilterKind::Status) {
-                                        None
-                                    } else {
-                                        Some(FilterKind::Status)
-                                    };
-                            }
-                            if self.explore.open_filter == Some(FilterKind::Status) {
-                                open_anchor = Some((FilterKind::Status, r.rect));
-                            }
-                            // Tipo
-                            let cat_label = label_for(CATEGORIES, &filters.category);
-                            let r = filter_field(
-                                ui,
-                                "Tipo",
-                                cat_label,
-                                self.explore.open_filter == Some(FilterKind::Category),
-                            );
-                            if r.clicked() {
-                                self.explore.open_filter =
-                                    if self.explore.open_filter == Some(FilterKind::Category) {
-                                        None
-                                    } else {
-                                        Some(FilterKind::Category)
-                                    };
-                            }
-                            if self.explore.open_filter == Some(FilterKind::Category) {
-                                open_anchor = Some((FilterKind::Category, r.rect));
-                            }
-                            // Orden
+                            let filters = self.explore.filters.clone();
                             let order_slug = if filters.order.is_empty() {
                                 "default"
                             } else {
                                 filters.order.as_str()
                             };
-                            let order_label = label_for(ORDERS, order_slug);
-                            let r = filter_field(
-                                ui,
-                                "Orden",
-                                order_label.filter(|l| *l != "Relevancia"),
-                                self.explore.open_filter == Some(FilterKind::Order),
-                            );
-                            if r.clicked() {
-                                self.explore.open_filter =
-                                    if self.explore.open_filter == Some(FilterKind::Order) {
-                                        None
-                                    } else {
-                                        Some(FilterKind::Order)
-                                    };
-                            }
-                            if self.explore.open_filter == Some(FilterKind::Order) {
-                                open_anchor = Some((FilterKind::Order, r.rect));
+                            let entries: [(FilterKind, &str, Option<String>); 5] = [
+                                (
+                                    FilterKind::Genre,
+                                    "Género",
+                                    label_for(GENRES, &filters.genre).map(str::to_owned),
+                                ),
+                                (FilterKind::Year, "Año", filters.year.map(|y| y.to_string())),
+                                (
+                                    FilterKind::Status,
+                                    "Estado",
+                                    label_for(STATUSES, &filters.status).map(str::to_owned),
+                                ),
+                                (
+                                    FilterKind::Category,
+                                    "Tipo",
+                                    label_for(CATEGORIES, &filters.category).map(str::to_owned),
+                                ),
+                                (
+                                    FilterKind::Order,
+                                    "Orden",
+                                    label_for(ORDERS, order_slug)
+                                        .filter(|l| *l != "Relevancia")
+                                        .map(str::to_owned),
+                                ),
+                            ];
+                            for (kind, label, value) in entries {
+                                let text = match &value {
+                                    Some(v) => format!("{label}: {v}"),
+                                    None => label.to_string(),
+                                };
+                                let open = self.explore.open_filter == Some(kind);
+                                let r = components::select_field(
+                                    ui,
+                                    &text,
+                                    value.is_some(),
+                                    open,
+                                    92.0,
+                                    34.0,
+                                );
+                                if r.clicked() {
+                                    self.explore.open_filter = if open { None } else { Some(kind) };
+                                }
+                                if self.explore.open_filter == Some(kind) {
+                                    open_anchor = Some((kind, r.rect));
+                                }
                             }
                             if self.explore.filters.active_count() > 0 {
                                 ui.add_space(4.0);
@@ -260,17 +221,8 @@ impl App {
                     .auto_shrink([false, true])
                     .show(ui, |ui| match kind {
                         FilterKind::Genre => {
-                            if menu_item(ui, "Todos", self.explore.filters.genre.is_empty(), None) {
-                                self.explore.filters.genre.clear();
-                                chosen = true;
-                            }
-                            for (slug, label) in GENRES {
-                                let sel = self.explore.filters.genre == *slug;
-                                if menu_item(ui, label, sel, None) {
-                                    self.explore.filters.genre = (*slug).to_string();
-                                    chosen = true;
-                                }
-                            }
+                            chosen =
+                                string_filter_options(ui, GENRES, &mut self.explore.filters.genre);
                         }
                         FilterKind::Year => {
                             if menu_item(
@@ -291,44 +243,26 @@ impl App {
                             }
                         }
                         FilterKind::Status => {
-                            if menu_item(ui, "Todos", self.explore.filters.status.is_empty(), None)
-                            {
-                                self.explore.filters.status.clear();
-                                chosen = true;
-                            }
-                            for (slug, label) in STATUSES {
-                                let sel = self.explore.filters.status == *slug;
-                                if menu_item(ui, label, sel, None) {
-                                    self.explore.filters.status = (*slug).to_string();
-                                    chosen = true;
-                                }
-                            }
+                            chosen = string_filter_options(
+                                ui,
+                                STATUSES,
+                                &mut self.explore.filters.status,
+                            );
                         }
                         FilterKind::Category => {
-                            if menu_item(
+                            chosen = string_filter_options(
                                 ui,
-                                "Todos",
-                                self.explore.filters.category.is_empty(),
-                                None,
-                            ) {
-                                self.explore.filters.category.clear();
-                                chosen = true;
-                            }
-                            for (slug, label) in CATEGORIES {
-                                let sel = self.explore.filters.category == *slug;
-                                if menu_item(ui, label, sel, None) {
-                                    self.explore.filters.category = (*slug).to_string();
-                                    chosen = true;
-                                }
-                            }
+                                CATEGORIES,
+                                &mut self.explore.filters.category,
+                            );
                         }
                         FilterKind::Order => {
+                            let current = if self.explore.filters.order.is_empty() {
+                                "default".to_string()
+                            } else {
+                                self.explore.filters.order.clone()
+                            };
                             for (slug, label) in ORDERS {
-                                let current = if self.explore.filters.order.is_empty() {
-                                    "default"
-                                } else {
-                                    self.explore.filters.order.as_str()
-                                };
                                 let sel = current == *slug;
                                 if menu_item(ui, label, sel, None) {
                                     self.explore.filters.order = if *slug == "default" {
@@ -408,17 +342,9 @@ impl App {
                     480.0,
                     3,
                 );
-                let btn_rect =
-                    Rect::from_center_size(egui::pos2(cx, c.y + 60.0), Vec2::new(200.0, 38.0));
-                let mut child = ui.new_child(
-                    egui::UiBuilder::new()
-                        .max_rect(btn_rect)
-                        .layout(Layout::top_down(Align::Center)),
-                );
                 if Button::primary("Reintentar")
                     .icon(icons::REFRESH_CW)
-                    .show(&mut child)
-                    .clicked()
+                    .show_centered(ui, egui::pos2(cx, c.y + 60.0), 200.0)
                 {
                     self.spawn_explore(true);
                 }
@@ -432,7 +358,7 @@ impl App {
             icons::paint(
                 &p,
                 icons::SEARCH,
-                egui::pos2(cx, c.y - 70.0),
+                egui::pos2(cx, c.y - 46.0),
                 30.0,
                 theme::TEXT_MUTED,
             );
@@ -442,29 +368,11 @@ impl App {
                 "Sin resultados"
             };
             p.text(
-                egui::pos2(cx, c.y - 30.0),
+                egui::pos2(cx, c.y - 8.0),
                 egui::Align2::CENTER_CENTER,
                 heading,
                 ty::display_bold(20.0),
                 theme::TEXT,
-            );
-            let msg = if self.explore.query.trim().is_empty() {
-                "Prueba a quitar algún filtro para ampliar la búsqueda.".to_string()
-            } else {
-                format!(
-                    "No se encontró «{}». Prueba con otro término o revisa la ortografía.",
-                    self.explore.query.trim()
-                )
-            };
-            components::wrapped_text_centered(
-                &p,
-                &msg,
-                cx,
-                c.y - 12.0,
-                ty::regular(13.5),
-                theme::TEXT_SECONDARY,
-                500.0,
-                2,
             );
             // Anchos medidos reales (no estimados) para que la fila de botones quede
             // centrada exactamente en `cx`.
@@ -484,7 +392,7 @@ impl App {
             }) + if show_clear && show_query { gap } else { 0.0 };
             if buttons_w > 0.0 {
                 let btn_row =
-                    Rect::from_center_size(egui::pos2(cx, c.y + 52.0), Vec2::new(buttons_w, 38.0));
+                    Rect::from_center_size(egui::pos2(cx, c.y + 40.0), Vec2::new(buttons_w, 38.0));
                 let mut child = ui.new_child(
                     egui::UiBuilder::new()
                         .max_rect(btn_row)
@@ -564,8 +472,6 @@ impl App {
                 );
             }
         });
-        // Contenido mínimo: deja respirar la última fila.
-        let _ = &out;
 
         // --------------------------------------------------- carga progresiva
         let near_bottom =
@@ -608,7 +514,7 @@ impl App {
                 theme::TEXT_SECONDARY,
             );
             ui.ctx().request_repaint();
-        } else if let Some(err) = self.explore.load_more_error.clone() {
+        } else if self.explore.load_more_error.is_some() {
             let mut child = ui.new_child(
                 egui::UiBuilder::new()
                     .max_rect(footer_rect)
@@ -620,7 +526,6 @@ impl App {
                 .show(&mut child)
                 .clicked()
             {
-                let _ = err;
                 self.explore.load_more_error = None;
                 trigger_more = true;
             }
@@ -643,70 +548,4 @@ impl App {
             self.open_detail(&slug);
         }
     }
-}
-
-/// Campo compacto de filtro (botón con etiqueta/valor y chevron). Devuelve su Response.
-fn filter_field(ui: &mut Ui, label: &str, value: Option<&str>, open: bool) -> egui::Response {
-    let reduced = ui
-        .ctx()
-        .data(|d| d.get_temp::<bool>(egui::Id::unique("reduced_motion")))
-        .unwrap_or(false);
-    let text = match value {
-        Some(v) => format!("{label}: {v}"),
-        None => label.to_string(),
-    };
-    let font = if value.is_some() {
-        ty::medium(12.5)
-    } else {
-        ty::regular(12.5)
-    };
-    let galley = ui
-        .painter()
-        .layout_no_wrap(text.clone(), font.clone(), theme::TEXT);
-    let w = (galley.size().x + 34.0).max(92.0);
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 34.0), Sense::click());
-    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
-    let hov = animations::hover_factor(ui, resp.id.with("ff-h"), resp.hovered() || open, reduced);
-    let painter = ui.painter();
-    let bg = theme::mix(
-        theme::SURFACE_1,
-        theme::SURFACE_2,
-        hov.max(if value.is_some() { 0.6 } else { 0.0 }),
-    );
-    painter.rect_filled(rect, theme::rounded(theme::R_MD), bg);
-    let border = if open || value.is_some() {
-        theme::mix(theme::LINE, theme::LINE_STRONG, hov.max(0.6))
-    } else {
-        theme::mix(theme::LINE, theme::LINE_STRONG, hov)
-    };
-    painter.rect_stroke(
-        rect,
-        theme::rounded(theme::R_MD),
-        Stroke::new(1.0, border),
-        egui::StrokeKind::Inside,
-    );
-    let fg = if value.is_some() || open {
-        theme::mix(theme::TEXT_SECONDARY, theme::TEXT, hov.max(0.5))
-    } else {
-        theme::mix(theme::TEXT_SECONDARY, theme::TEXT, hov)
-    };
-    let g = ui.painter().layout_no_wrap(text, font, fg);
-    let gh = g.size().y;
-    ui.painter().galley(
-        egui::pos2(rect.left() + 12.0, rect.center().y - gh * 0.5),
-        g,
-        fg,
-    );
-    icons::paint(
-        ui.painter(),
-        if open {
-            icons::CHEVRON_UP
-        } else {
-            icons::CHEVRON_DOWN
-        },
-        egui::pos2(rect.right() - 15.0, rect.center().y),
-        14.0,
-        fg,
-    );
-    resp
 }

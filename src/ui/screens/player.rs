@@ -4,7 +4,7 @@
 
 use crate::app::{update_volume_osd, App, PlayerMenu, PlayerOsd};
 use crate::models::Embed;
-use crate::player::playback::PlaybackState;
+use crate::player::playback::{PlaybackState, PlayerSession};
 use crate::ui::animations::{self, hover_factor, Easing};
 use crate::ui::components::{
     self, format_time, icon_button, menu_item, progress_bar, round_icon_button, segmented,
@@ -73,6 +73,20 @@ fn ease_out(t: f32) -> f32 {
     Easing::EaseOut.apply(t.clamp(0.0, 1.0))
 }
 
+/// Alterna los subtítulos (botón o tecla C) y devuelve el aviso correspondiente.
+fn toggle_subtitles(session: &mut PlayerSession) -> &'static str {
+    if session.has_subtitles() {
+        session.toggle_subtitles();
+        if session.subtitle_tracks.iter().any(|t| t.selected) {
+            "Subtítulos activados"
+        } else {
+            "Subtítulos desactivados"
+        }
+    } else {
+        "Sin subtítulos disponibles"
+    }
+}
+
 /// Convierte el desplazamiento de la rueda del ratón en pasos enteros de volumen (cada paso
 /// son 5 puntos porcentuales). Las muescas tradicionales (`Line`, 1.0 por muesca) producen
 /// exactamente un paso cada una; los dispositivos de alta precisión (`Point`) acumulan hasta
@@ -124,7 +138,7 @@ impl App {
             let msg = self
                 .engine_error
                 .clone()
-                .unwrap_or_else(|| "libmpv no está disponible.".into());
+                .unwrap_or_else(|| "No se pudo iniciar el reproductor de vídeo.".into());
             self.player_error_screen(ui, window, &msg);
             return;
         };
@@ -334,27 +348,8 @@ impl App {
                     act_prev = true;
                 }
                 if key(egui::Key::C) {
-                    if session.has_subtitles() {
-                        session.toggle_subtitles();
-                        let on = session.subtitle_tracks.iter().any(|t| t.selected);
-                        show_hint!(
-                            player,
-                            Some(icons::CAPTIONS),
-                            if on {
-                                "Subtítulos activados"
-                            } else {
-                                "Subtítulos desactivados"
-                            },
-                            now
-                        );
-                    } else {
-                        show_hint!(
-                            player,
-                            Some(icons::CAPTIONS),
-                            "Sin subtítulos disponibles",
-                            now
-                        );
-                    }
+                    let text = toggle_subtitles(session);
+                    show_hint!(player, Some(icons::CAPTIONS), text, now);
                 }
                 if key(egui::Key::S) {
                     if let Some(kind) = session.skip_active() {
@@ -611,7 +606,7 @@ impl App {
                                         session.replay();
                                         player.last_activity = now;
                                     }
-                                    if Button::secondary("Volver")
+                                    if Button::secondary("Volver a la ficha")
                                         .icon(icons::ARROW_LEFT)
                                         .height(42.0)
                                         .show(ui)
@@ -1015,14 +1010,13 @@ impl App {
                                         }
                                         player.last_activity = now;
                                     }
-                                    let has_subs = session.has_subtitles();
                                     if round_icon_button(
                                         ui,
                                         icons::CAPTIONS,
                                         38.0,
                                         18.0,
                                         false,
-                                        Some(if has_subs {
+                                        Some(if session.has_subtitles() {
                                             "Subtítulos (C)"
                                         } else {
                                             "Sin pistas de subtítulos"
@@ -1030,38 +1024,23 @@ impl App {
                                     )
                                     .clicked()
                                     {
-                                        if has_subs {
-                                            session.toggle_subtitles();
-                                            let on =
-                                                session.subtitle_tracks.iter().any(|t| t.selected);
-                                            show_hint!(
-                                                player,
-                                                Some(icons::CAPTIONS),
-                                                if on {
-                                                    "Subtítulos activados"
-                                                } else {
-                                                    "Subtítulos desactivados"
-                                                },
-                                                now
-                                            );
-                                        } else {
-                                            show_hint!(
-                                                player,
-                                                Some(icons::CAPTIONS),
-                                                "Sin subtítulos disponibles",
-                                                now
-                                            );
-                                        }
+                                        let text = toggle_subtitles(session);
+                                        show_hint!(player, Some(icons::CAPTIONS), text, now);
                                     }
                                     // Volumen: botón de silencio + slider (orden visual: slider, botón).
                                     let vol_icon = volume_icon(session.volume, session.muted);
+                                    let mute_tip = if session.muted {
+                                        "Activar sonido (M)"
+                                    } else {
+                                        "Silenciar (M)"
+                                    };
                                     if round_icon_button(
                                         ui,
                                         vol_icon,
                                         36.0,
                                         18.0,
                                         false,
-                                        Some("Silenciar (M)"),
+                                        Some(mute_tip),
                                     )
                                     .clicked()
                                     {
@@ -1183,7 +1162,7 @@ impl App {
                             ui.painter().rect_filled(
                                 rect,
                                 theme::rounded(theme::R_LG),
-                                Color32::from_rgba_unmultiplied(14, 14, 17, (205.0 * next_t) as u8),
+                                theme::with_alpha(theme::MEDIA_SURFACE, 205.0 * next_t / 255.0),
                             );
                         }
                     }
@@ -1247,7 +1226,7 @@ impl App {
                             p.rect_filled(
                                 pill,
                                 theme::rounded(theme::R_MD),
-                                Color32::from_rgba_unmultiplied(10, 10, 12, (205.0 * alpha) as u8),
+                                theme::with_alpha(theme::MEDIA_SURFACE_DEEP, 205.0 * alpha / 255.0),
                             );
                             p.rect_stroke(
                                 pill,
@@ -1334,7 +1313,7 @@ impl App {
                             p.rect_filled(
                                 pill,
                                 theme::rounded(theme::R_MD),
-                                Color32::from_rgba_unmultiplied(10, 10, 12, (205.0 * a) as u8),
+                                theme::with_alpha(theme::MEDIA_SURFACE_DEEP, 205.0 * a / 255.0),
                             );
                             let mut x = pill.left() + 22.0;
                             if let Some(ig) = icon {
@@ -1415,10 +1394,7 @@ impl App {
                                 // ---- Audio ----
                                 popup_label(ui, "Pista de audio");
                                 if session.audio_tracks.is_empty() {
-                                    popup_note(
-                                        ui,
-                                        "El archivo no declara pistas de audio seleccionables.",
-                                    );
+                                    popup_note(ui, "Sin pistas de audio seleccionables.");
                                 } else {
                                     let tracks = session.audio_tracks.clone();
                                     for t in &tracks {
@@ -1436,17 +1412,14 @@ impl App {
 
                                 // ---- Subtítulos ----
                                 popup_label(ui, "Subtítulos");
-                                let any_sub_selected =
-                                    session.subtitle_tracks.iter().any(|t| t.selected);
-                                if menu_item(ui, "Desactivados", !any_sub_selected, None) {
-                                    session.select_subtitle(None);
-                                }
                                 if session.subtitle_tracks.is_empty() {
-                                    popup_note(
-                                        ui,
-                                        "Este episodio no incluye pistas de subtítulos.",
-                                    );
+                                    popup_note(ui, "Sin pistas de subtítulos.");
                                 } else {
+                                    let any_sub_selected =
+                                        session.subtitle_tracks.iter().any(|t| t.selected);
+                                    if menu_item(ui, "Desactivados", !any_sub_selected, None) {
+                                        session.select_subtitle(None);
+                                    }
                                     let subs = session.subtitle_tracks.clone();
                                     for t in &subs {
                                         if menu_item(
@@ -1646,11 +1619,9 @@ fn paint_skip_button(ui: &mut Ui, rect: Rect, label: &str, alpha: f32, reduced: 
         .on_hover_cursor(CursorIcon::PointingHand);
     let hover = hover_factor(ui, id.with("hov"), resp.hovered(), reduced);
     let p = ui.painter();
-    let fill = Color32::from_rgba_unmultiplied(
-        12,
-        12,
-        14,
-        (200.0 * alpha + 40.0 * hover * alpha).min(255.0) as u8,
+    let fill = theme::with_alpha(
+        theme::MEDIA_SURFACE,
+        (200.0 * alpha + 40.0 * hover * alpha).min(255.0) / 255.0,
     );
     p.rect_filled(rect, theme::rounded(theme::R_MD), fill);
     p.rect_stroke(
@@ -1715,7 +1686,7 @@ fn paint_next_card(
     p.rect_filled(
         rect,
         theme::rounded(theme::R_LG),
-        Color32::from_rgba_unmultiplied(12, 12, 14, (208.0 * alpha).min(255.0) as u8),
+        theme::with_alpha(theme::MEDIA_SURFACE, (208.0 * alpha).min(255.0) / 255.0),
     );
     p.rect_stroke(
         rect,

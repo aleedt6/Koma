@@ -3,7 +3,7 @@
 //!
 //! Uso: cargo run --example autopilot
 //! Variables: `KOMA_DATA_DIR` (perfil aislado), `KOMA_AUTO_OUT` (carpeta de salida),
-//! `KOMA_AUTO_SCRIPT` (main | features | resume | layout), `KOMA_AUTO_SIZE`, `KOMA_AUTO_ZOOM`,
+//! `KOMA_AUTO_SCRIPT` (main | features | resume | layout | marks), `KOMA_AUTO_SIZE`, `KOMA_AUTO_ZOOM`,
 //! `KOMA_AUTO_POS` y `KOMA_LOG`. Se aceptan los alias históricos `ANIMEPLAYER_*`.
 
 use koma::app::{App, ExploreFilters, FilterKind, MyTab, PlayerMenu, Route, Tab, ToastKind};
