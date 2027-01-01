@@ -5,7 +5,9 @@ use crate::database::ContinueItem;
 use crate::ui::animations::{self, Anim, Easing};
 use crate::ui::components::{self, Button, CardEnv};
 use crate::ui::{icons, theme, typography as ty};
-use egui::{Align, Align2, Color32, CursorIcon, Id, Layout, Rect, ScrollArea, Sense, Ui, Vec2};
+use egui::{
+    Align, Align2, Color32, CursorIcon, Id, Layout, Rect, ScrollArea, Sense, Stroke, Ui, Vec2,
+};
 
 const MIN_CARD: f32 = 168.0;
 const GAP_X: f32 = 20.0;
@@ -207,61 +209,22 @@ impl App {
                                             let resp = components::poster_card(
                                                 ui, &mut env, &fav.title, &fav.cover, &meta, card_w,
                                             );
-                                            if resp.clicked() {
-                                                open_slug = Some(fav.slug.clone());
-                                            }
-                                            // Botón "quitar" visible al pasar el cursor por la tarjeta.
-                                            if resp.hovered() || resp.has_focus() {
-                                                let poster = Rect::from_min_size(
+                                            if hover_trash_button(
+                                                ui,
+                                                &resp,
+                                                Rect::from_min_size(
                                                     resp.rect.min,
                                                     Vec2::new(card_w, poster_h),
-                                                );
-                                                let btn_rect = Rect::from_min_size(
-                                                    egui::pos2(
-                                                        poster.right() - 36.0,
-                                                        poster.top() + 8.0,
-                                                    ),
-                                                    Vec2::splat(28.0),
-                                                );
-                                                let bid =
-                                                    ui.scope_id().with(("rm_fav", fav.anime_id));
-                                                let bresp =
-                                                    ui.interact(btn_rect, bid, Sense::click());
-                                                let bresp =
-                                                    bresp.on_hover_cursor(CursorIcon::PointingHand);
-                                                if bresp.hovered() {
-                                                    ui.ctx()
-                                                        .set_cursor_icon(CursorIcon::PointingHand);
-                                                }
-                                                let hb = animations::hover_factor(
-                                                    ui,
-                                                    bid.with("h"),
-                                                    bresp.hovered(),
-                                                    reduced,
-                                                );
-                                                ui.painter().circle_filled(
-                                                    btn_rect.center(),
-                                                    14.0,
-                                                    theme::mix(
-                                                        Color32::from_black_alpha(170),
-                                                        theme::DANGER,
-                                                        hb * 0.85,
-                                                    ),
-                                                );
-                                                icons::paint(
-                                                    ui.painter(),
-                                                    icons::TRASH,
-                                                    btn_rect.center(),
-                                                    14.0,
-                                                    theme::mix(theme::TEXT, Color32::WHITE, hb),
-                                                );
-                                                if bresp
-                                                    .on_hover_text("Quitar de Mi lista")
-                                                    .clicked()
-                                                {
-                                                    removed =
-                                                        Some((fav.anime_id, fav.title.clone()));
-                                                }
+                                                ),
+                                                true,
+                                                ("rm_fav", fav.anime_id),
+                                                "Quitar de Mi lista",
+                                                reduced,
+                                            ) {
+                                                removed = Some((fav.anime_id, fav.title.clone()));
+                                            }
+                                            if resp.clicked() {
+                                                open_slug = Some(fav.slug.clone());
                                             }
                                         }
                                     },
@@ -581,8 +544,13 @@ impl App {
     }
 }
 
-/// Botón circular de papelera sobre la esquina superior de la portada, visible solo cuando la
-/// tarjeta está en hover o tiene el foco. `at_right` elige la esquina derecha o la izquierda.
+/// Botón circular de papelera sobre la esquina superior de la portada. `at_right` elige la
+/// esquina derecha o la izquierda.
+///
+/// El widget se crea **siempre** (aunque solo se pinte con la tarjeta o el propio botón en
+/// hover/foco): si solo existiera mientras la tarjeta está en hover, al mover el cursor sobre
+/// el botón la tarjeta deja de estar «hovered» (egui solo marca como hovered el widget
+/// interactivo superior), el botón desaparecía y el clic caía en la tarjeta abriendo la ficha.
 #[allow(clippy::too_many_arguments)]
 fn hover_trash_button(
     ui: &mut Ui,
@@ -593,9 +561,6 @@ fn hover_trash_button(
     tooltip: &str,
     reduced: bool,
 ) -> bool {
-    if !(card.hovered() || card.has_focus()) {
-        return false;
-    }
     let btn_rect = Rect::from_min_size(
         egui::pos2(
             if at_right {
@@ -611,7 +576,15 @@ fn hover_trash_button(
     let bresp = ui
         .interact(btn_rect, bid, Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
+    let active = card.hovered() || card.has_focus() || bresp.hovered() || bresp.has_focus();
+    if !active {
+        return false;
+    }
     let hb = animations::hover_factor(ui, bid.with("h"), bresp.hovered(), reduced);
+    if bresp.has_focus() {
+        ui.painter()
+            .circle_stroke(btn_rect.center(), 15.5, Stroke::new(1.5, theme::ACCENT));
+    }
     ui.painter().circle_filled(
         btn_rect.center(),
         14.0,
@@ -631,4 +604,105 @@ fn grid_metrics(cw: f32) -> (usize, f32) {
     let cols = (((cw + GAP_X) / (MIN_CARD + GAP_X)).floor() as usize).clamp(2, 8);
     let card_w = ((cw - GAP_X * (cols.saturating_sub(1)) as f32) / cols as f32).floor();
     (cols, card_w)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, Modifiers, PointerButton, Pos2, RawInput};
+    use std::cell::Cell;
+
+    fn press(pos: Pos2, pressed: bool) -> Event {
+        Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::default(),
+        }
+    }
+
+    /// La papelera que aparece al pasar el cursor por una tarjeta debe seguir existiendo cuando
+    /// el cursor se mueve encima de ella: el clic sobre la papelera la activa y NO abre la ficha
+    /// (clic de la tarjeta). Antes el botón solo se creaba con la tarjeta en hover; al entrar
+    /// el cursor en el botón la tarjeta dejaba de estar «hovered», el botón desaparecía y el
+    /// clic caía en la tarjeta.
+    #[test]
+    fn papelera_en_hover_no_abre_la_ficha() {
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+        let origin = Cell::new(Pos2::ZERO);
+        let card_clicks = Cell::new(0);
+        let trash_clicks = Cell::new(0);
+        let mut t = 0.0_f64;
+        let mut run = |events: Vec<Event>| {
+            t += 0.05;
+            let mut out = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(t),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let (rect, resp) =
+                        ui.allocate_exact_size(Vec2::new(180.0, 320.0), Sense::click());
+                    origin.set(rect.min);
+                    let poster = Rect::from_min_size(rect.min, Vec2::new(180.0, 270.0));
+                    if hover_trash_button(
+                        ui,
+                        &resp,
+                        poster,
+                        true,
+                        ("test_trash", 1),
+                        "Quitar",
+                        false,
+                    ) {
+                        trash_clicks.set(trash_clicks.get() + 1);
+                    }
+                    if resp.clicked() {
+                        card_clicks.set(card_clicks.get() + 1);
+                    }
+                },
+            );
+            out.textures_delta.clear();
+        };
+        for _ in 0..3 {
+            run(vec![]);
+        }
+        let o = origin.get();
+        let card_center = o + Vec2::new(90.0, 160.0);
+        let trash_center = o + Vec2::new(180.0 - 36.0 + 14.0, 8.0 + 14.0);
+
+        // Hover sobre la tarjeta (fuera de la papelera) → la papelera aparece.
+        run(vec![Event::PointerMoved(card_center)]);
+        run(vec![]);
+        // Mover el cursor ENCIMA de la papelera y hacer clic.
+        run(vec![Event::PointerMoved(trash_center)]);
+        run(vec![]);
+        run(vec![press(trash_center, true)]);
+        run(vec![press(trash_center, false)]);
+        run(vec![]);
+        assert_eq!(
+            trash_clicks.get(),
+            1,
+            "el clic en la papelera no se registró"
+        );
+        assert_eq!(
+            card_clicks.get(),
+            0,
+            "el clic en la papelera abrió la ficha de la tarjeta"
+        );
+
+        // Un clic normal sobre la tarjeta (lejos de la papelera) sigue abriendo la ficha.
+        run(vec![Event::PointerMoved(card_center)]);
+        run(vec![press(card_center, true)]);
+        run(vec![press(card_center, false)]);
+        run(vec![]);
+        assert_eq!(
+            card_clicks.get(),
+            1,
+            "el clic en la tarjeta no abrió la ficha"
+        );
+        assert_eq!(trash_clicks.get(), 1);
+    }
 }
