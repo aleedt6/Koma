@@ -304,6 +304,7 @@ impl App {
                         .map(|c| (c.state.anime_id, c.clone()))
                         .collect();
                     let mut open_slug: Option<String> = None;
+                    let mut removed_ep: Option<(i64, String)> = None;
                     let (cols, card_w) = grid_metrics(cw);
                     let poster_h = (card_w * 1.5).round();
                     let card_h = poster_h + 10.0 + 40.0 + 18.0;
@@ -364,6 +365,21 @@ impl App {
                                                     );
                                                 }
                                             }
+                                            // Quitar de «En progreso»: borra el progreso del anime.
+                                            if hover_trash_button(
+                                                ui,
+                                                &resp,
+                                                Rect::from_min_size(
+                                                    resp.rect.min,
+                                                    Vec2::new(card_w, poster_h),
+                                                ),
+                                                true,
+                                                ("rm_prog", st.anime_id),
+                                                "Quitar de En progreso",
+                                                reduced,
+                                            ) {
+                                                removed_ep = Some((st.anime_id, st.title.clone()));
+                                            }
                                             if resp.clicked() {
                                                 open_slug = Some(st.slug.clone());
                                             }
@@ -372,7 +388,20 @@ impl App {
                                 );
                             }
                         });
-                    if let Some(slug) = open_slug {
+                    if let Some((id, title)) = removed_ep {
+                        match self.db.remove_anime_progress(id) {
+                            Ok(()) => {
+                                self.mylist.dirty = true;
+                                self.toast(
+                                    format!("«{title}» quitado de En progreso"),
+                                    ToastKind::Info,
+                                );
+                            }
+                            Err(e) => {
+                                self.toast(format!("No se pudo quitar: {e}"), ToastKind::Error)
+                            }
+                        }
+                    } else if let Some(slug) = open_slug {
                         self.open_detail(&slug);
                     }
                 }
@@ -389,6 +418,7 @@ impl App {
                     );
                 } else {
                     let mut open_slug: Option<String> = None;
+                    let mut removed_fin: Option<(i64, String)> = None;
                     let (cols, card_w) = grid_metrics(cw);
                     let poster_h = (card_w * 1.5).round();
                     let card_h = poster_h + 10.0 + 40.0 + 18.0;
@@ -452,6 +482,19 @@ impl App {
                                                 21.0,
                                                 theme::SUCCESS,
                                             );
+                                            // Quitar de «Finalizados» (esquina opuesta al
+                                            // indicador de finalizado para no solaparse).
+                                            if hover_trash_button(
+                                                ui,
+                                                &resp,
+                                                poster,
+                                                false,
+                                                ("rm_fin", st.anime_id),
+                                                "Quitar de Finalizados",
+                                                reduced,
+                                            ) {
+                                                removed_fin = Some((st.anime_id, st.title.clone()));
+                                            }
                                             if resp.clicked() {
                                                 open_slug = Some(st.slug.clone());
                                             }
@@ -460,7 +503,20 @@ impl App {
                                 );
                             }
                         });
-                    if let Some(slug) = open_slug {
+                    if let Some((id, title)) = removed_fin {
+                        match self.db.remove_anime_progress(id) {
+                            Ok(()) => {
+                                self.mylist.dirty = true;
+                                self.toast(
+                                    format!("«{title}» quitado de Finalizados"),
+                                    ToastKind::Info,
+                                );
+                            }
+                            Err(e) => {
+                                self.toast(format!("No se pudo quitar: {e}"), ToastKind::Error)
+                            }
+                        }
+                    } else if let Some(slug) = open_slug {
                         self.open_detail(&slug);
                     }
                 }
@@ -523,6 +579,52 @@ impl App {
             *go_explore = true;
         }
     }
+}
+
+/// Botón circular de papelera sobre la esquina superior de la portada, visible solo cuando la
+/// tarjeta está en hover o tiene el foco. `at_right` elige la esquina derecha o la izquierda.
+#[allow(clippy::too_many_arguments)]
+fn hover_trash_button(
+    ui: &mut Ui,
+    card: &egui::Response,
+    poster: Rect,
+    at_right: bool,
+    id_salt: (&'static str, i64),
+    tooltip: &str,
+    reduced: bool,
+) -> bool {
+    if !(card.hovered() || card.has_focus()) {
+        return false;
+    }
+    let btn_rect = Rect::from_min_size(
+        egui::pos2(
+            if at_right {
+                poster.right() - 36.0
+            } else {
+                poster.left() + 8.0
+            },
+            poster.top() + 8.0,
+        ),
+        Vec2::splat(28.0),
+    );
+    let bid = ui.scope_id().with(id_salt);
+    let bresp = ui
+        .interact(btn_rect, bid, Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand);
+    let hb = animations::hover_factor(ui, bid.with("h"), bresp.hovered(), reduced);
+    ui.painter().circle_filled(
+        btn_rect.center(),
+        14.0,
+        theme::mix(Color32::from_black_alpha(170), theme::DANGER, hb * 0.85),
+    );
+    icons::paint(
+        ui.painter(),
+        icons::TRASH,
+        btn_rect.center(),
+        14.0,
+        theme::mix(theme::TEXT, Color32::WHITE, hb),
+    );
+    bresp.on_hover_text(tooltip).clicked()
 }
 
 fn grid_metrics(cw: f32) -> (usize, f32) {

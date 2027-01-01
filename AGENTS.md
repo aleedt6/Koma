@@ -135,6 +135,14 @@ Resolución de streams (verificada):
 
 ## 5. Persistencia (SQLite)
 
+Progreso manual (sin reproducir): en la ficha, el botón circular derecho de cada episodio lo
+marca/desmarca como visto (`set_episodes_watched`) y «Marcar temporada como vista» /
+«Desmarcar temporada» aplica a todos los episodios de la temporada abierta; `completed` y
+`last_episode` se recalculan siempre (el anime pasa solo entre «En progreso» y «Finalizados»).
+En Mi lista, la papelera al pasar el cursor quita el anime de «En progreso» o «Finalizados»
+borrando su progreso (`remove_anime_progress`: `episode_progress` + `anime_state`); los
+favoritos nunca se tocan.
+
 Directorio de datos estándar de Windows (`%APPDATA%\Koma`), caché en
 `%LOCALAPPDATA%\Koma\cache` (migración automática desde `AnimePlayer` en el primer arranque).
 Tablas: `settings`, `favorites`, `anime_state`,

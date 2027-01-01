@@ -136,6 +136,7 @@ fn main() -> eframe::Result<()> {
                 "features" => build_features(&mut steps, out_clone.clone()),
                 "resume" => build_resume(&mut steps, out_clone.clone()),
                 "layout" => build_layout(&mut steps, out_clone.clone()),
+                "marks" => build_marks(&mut steps, out_clone.clone()),
                 _ => build_script(&mut steps, out_clone.clone()),
             }
             let now = cc.egui_ctx.input(|i| i.time);
@@ -945,6 +946,195 @@ fn build_layout(steps: &mut Vec<Step>, out_dir: PathBuf) {
         "explorar sin resultados",
         &out_dir,
         "L7_explore_empty",
+    );
+}
+
+/// Progreso manual: marcar/desmarcar un episodio, marcar la temporada completa, ver el anime
+/// en «Finalizados», desmarcar un episodio (vuelve a «En progreso») y quitarlo de ahí.
+/// Usa los mismos métodos que invocan los botones de la interfaz.
+fn build_marks(steps: &mut Vec<Step>, out_dir: PathBuf) {
+    push_wait(
+        steps,
+        0,
+        30000,
+        "esperar catálogo de Inicio",
+        |app| app.home.data.is_some() && !app.home.loading,
+        |_, _| {},
+    );
+    push(steps, 300, "abrir ficha Frieren", |app, _ctx| {
+        app.open_detail("sousou-no-frieren")
+    });
+    push_wait(
+        steps,
+        0,
+        25000,
+        "esperar ficha",
+        |app| {
+            app.detail
+                .as_ref()
+                .map(|d| d.bundle.is_some() && !d.loading)
+                .unwrap_or(false)
+        },
+        |_, _| {},
+    );
+    push_shot(steps, 1800, "ficha antes", &out_dir, "M1_detail_before");
+    push(steps, 300, "marcar episodio 1 como visto", |app, _ctx| {
+        app.toggle_detail_episode_watched(1)
+    });
+    push_shot(
+        steps,
+        800,
+        "episodio 1 visto",
+        &out_dir,
+        "M2_detail_ep1_watched",
+    );
+    push(steps, 200, "abrir Mi lista En progreso", |app, _ctx| {
+        app.mylist.tab = Some(MyTab::InProgress);
+        app.go_tab(Tab::MyList);
+    });
+    push_shot(
+        steps,
+        1000,
+        "Mi lista En progreso",
+        &out_dir,
+        "M3_mylist_in_progress",
+    );
+    push(steps, 200, "volver a la ficha", |app, _ctx| {
+        app.open_detail("sousou-no-frieren")
+    });
+    push_wait(
+        steps,
+        0,
+        15000,
+        "esperar ficha 2",
+        |app| {
+            app.detail
+                .as_ref()
+                .map(|d| d.bundle.is_some() && !d.loading)
+                .unwrap_or(false)
+        },
+        |_, _| {},
+    );
+    push(steps, 300, "marcar temporada como vista", |app, _ctx| {
+        app.set_detail_season_watched(true)
+    });
+    push_shot(
+        steps,
+        1000,
+        "temporada marcada como vista",
+        &out_dir,
+        "M4_detail_season_watched",
+    );
+    push(steps, 200, "abrir Mi lista Finalizados", |app, _ctx| {
+        app.mylist.tab = Some(MyTab::Finished);
+        app.go_tab(Tab::MyList);
+    });
+    push_shot(
+        steps,
+        1000,
+        "Mi lista Finalizados",
+        &out_dir,
+        "M5_mylist_finished",
+    );
+    push(steps, 200, "abrir ficha de nuevo", |app, _ctx| {
+        app.open_detail("sousou-no-frieren")
+    });
+    push_wait(
+        steps,
+        0,
+        15000,
+        "esperar ficha 3",
+        |app| {
+            app.detail
+                .as_ref()
+                .map(|d| d.bundle.is_some() && !d.loading)
+                .unwrap_or(false)
+        },
+        |_, _| {},
+    );
+    push(steps, 400, "desmarcar episodio 28", |app, _ctx| {
+        app.toggle_detail_episode_watched(28)
+    });
+    push(
+        steps,
+        200,
+        "abrir Mi lista En progreso (de nuevo)",
+        |app, _ctx| {
+            app.mylist.tab = Some(MyTab::InProgress);
+            app.go_tab(Tab::MyList);
+        },
+    );
+    push_shot(
+        steps,
+        1000,
+        "Mi lista En progreso tras desmarcar",
+        &out_dir,
+        "M6_mylist_in_progress_again",
+    );
+    push(steps, 200, "desmarcar temporada completa", |app, _ctx| {
+        app.open_detail("sousou-no-frieren")
+    });
+    push_wait(
+        steps,
+        0,
+        15000,
+        "esperar ficha 4",
+        |app| {
+            app.detail
+                .as_ref()
+                .map(|d| d.bundle.is_some() && !d.loading)
+                .unwrap_or(false)
+        },
+        |_, _| {},
+    );
+    push(steps, 300, "desmarcar temporada", |app, _ctx| {
+        app.set_detail_season_watched(false)
+    });
+    push_shot(
+        steps,
+        1000,
+        "temporada desmarcada",
+        &out_dir,
+        "M7_detail_season_unmarked",
+    );
+    push(
+        steps,
+        200,
+        "marcar temporada otra vez para probar quitar",
+        |app, _ctx| app.set_detail_season_watched(true),
+    );
+    push(
+        steps,
+        300,
+        "quitar de En progreso (flujo del botón)",
+        |app, _ctx| {
+            // Deja el anime en progreso (desmarca el último episodio) y lo quita como hace la
+            // papelera de «En progreso».
+            app.toggle_detail_episode_watched(28);
+            if let Some(id) = app
+                .mylist
+                .in_progress
+                .first()
+                .map(|s| s.anime_id)
+                .or_else(|| {
+                    app.detail
+                        .as_ref()
+                        .and_then(|d| d.bundle.as_ref().map(|b| b.detail.id))
+                })
+            {
+                let _ = app.db.remove_anime_progress(id);
+            }
+            app.mylist.dirty = true;
+            app.mylist.tab = Some(MyTab::InProgress);
+            app.go_tab(Tab::MyList);
+        },
+    );
+    push_shot(
+        steps,
+        1100,
+        "Mi lista En progreso vacía tras quitar",
+        &out_dir,
+        "M8_mylist_in_progress_removed",
     );
 }
 

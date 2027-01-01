@@ -158,6 +158,8 @@ impl App {
         let mut navigate_slug: Option<String> = None;
         let mut season_open_next: Option<bool> = None;
         let mut clicked_episode: Option<i32> = None;
+        let mut toggle_episode: Option<i32> = None;
+        let mut mark_season_action: Option<bool> = None;
 
         let mut scroll = ScrollArea::vertical()
             .id_salt("detail_scroll")
@@ -508,69 +510,103 @@ impl App {
                                 ty::regular(12.5),
                                 theme::TEXT_MUTED,
                             );
-                            // Selector de temporada (solo si hay secuelas/precuelas reales).
-                            if seasons.len() > 1 {
-                                let current = seasons
-                                    .iter()
-                                    .find(|s| s.slug == detail.slug)
-                                    .cloned()
-                                    .unwrap_or_else(|| seasons[0].clone());
-                                let short = truncate_chars(&current.title, 30);
+                            // Acciones a la derecha: selector de temporada (solo si hay
+                            // secuelas/precuelas reales) y marcar/desmarcar toda la temporada.
+                            if seasons.len() > 1 || !episodes.is_empty() {
                                 let mut child = ui.new_child(
                                     egui::UiBuilder::new()
                                         .max_rect(hrect)
                                         .layout(Layout::right_to_left(Align::Center)),
                                 );
-                                let resp = season_field(&mut child, &short, season_open);
-                                if resp.clicked() {
-                                    season_open_next = Some(!season_open);
-                                }
-                                if season_open {
-                                    let pop = components::popover(
-                                        ui,
-                                        egui::Id::unique("season_popup"),
-                                        resp.rect,
-                                        340.0,
-                                        true,
-                                        |ui| {
-                                            let mut picked: Option<String> = None;
-                                            ScrollArea::vertical()
-                                                .max_height(300.0)
-                                                .auto_shrink([false, true])
-                                                .show(ui, |ui| {
-                                                    for s in &seasons {
-                                                        let selected = s.slug == detail.slug;
-                                                        let tag = match &s.relation {
-                                                            None => "Actual".to_string(),
-                                                            Some(r) => r.clone(),
-                                                        };
-                                                        let label = format!(
-                                                            "{}  ·  {}",
-                                                            truncate_chars(&s.title, 34),
-                                                            tag
-                                                        );
-                                                        if components::menu_item(
-                                                            ui, &label, selected, None,
-                                                        ) {
-                                                            picked = Some(s.slug.clone());
+                                if seasons.len() > 1 {
+                                    let current = seasons
+                                        .iter()
+                                        .find(|s| s.slug == detail.slug)
+                                        .cloned()
+                                        .unwrap_or_else(|| seasons[0].clone());
+                                    let short = truncate_chars(&current.title, 30);
+                                    let resp = season_field(&mut child, &short, season_open);
+                                    if resp.clicked() {
+                                        season_open_next = Some(!season_open);
+                                    }
+                                    if season_open {
+                                        let pop = components::popover(
+                                            ui,
+                                            egui::Id::unique("season_popup"),
+                                            resp.rect,
+                                            340.0,
+                                            true,
+                                            |ui| {
+                                                let mut picked: Option<String> = None;
+                                                ScrollArea::vertical()
+                                                    .max_height(300.0)
+                                                    .auto_shrink([false, true])
+                                                    .show(ui, |ui| {
+                                                        for s in &seasons {
+                                                            let selected = s.slug == detail.slug;
+                                                            let tag = match &s.relation {
+                                                                None => "Actual".to_string(),
+                                                                Some(r) => r.clone(),
+                                                            };
+                                                            let label = format!(
+                                                                "{}  ·  {}",
+                                                                truncate_chars(&s.title, 34),
+                                                                tag
+                                                            );
+                                                            if components::menu_item(
+                                                                ui, &label, selected, None,
+                                                            ) {
+                                                                picked = Some(s.slug.clone());
+                                                            }
                                                         }
-                                                    }
-                                                });
-                                            picked
-                                        },
-                                    );
-                                    let inside = pop.response.contains_pointer();
-                                    if let Some(s) = pop.inner {
-                                        navigate_slug = Some(s);
-                                        season_open_next = Some(false);
-                                    } else if ui.input(|i| i.pointer.any_click())
-                                        && !inside
-                                        && !ui
-                                            .input(|i| i.pointer.interact_pos())
-                                            .map(|p| resp.rect.contains(p))
+                                                    });
+                                                picked
+                                            },
+                                        );
+                                        let inside = pop.response.contains_pointer();
+                                        if let Some(s) = pop.inner {
+                                            navigate_slug = Some(s);
+                                            season_open_next = Some(false);
+                                        } else if ui.input(|i| i.pointer.any_click())
+                                            && !inside
+                                            && !ui
+                                                .input(|i| i.pointer.interact_pos())
+                                                .map(|p| resp.rect.contains(p))
+                                                .unwrap_or(false)
+                                        {
+                                            season_open_next = Some(false);
+                                        }
+                                    }
+                                    child.add_space(10.0);
+                                }
+                                if !episodes.is_empty() {
+                                    let all_watched = episodes.iter().all(|e| {
+                                        progress
+                                            .get(&e.number)
+                                            .map(|p| p.watched)
                                             .unwrap_or(false)
+                                    });
+                                    let (label, icon, tip) = if all_watched {
+                                        (
+                                            "Desmarcar temporada",
+                                            icons::CIRCLE,
+                                            "Quita la marca de visto a todos los episodios de esta temporada",
+                                        )
+                                    } else {
+                                        (
+                                            "Marcar temporada como vista",
+                                            icons::CHECK,
+                                            "Marca todos los episodios de esta temporada como vistos",
+                                        )
+                                    };
+                                    if Button::secondary(label)
+                                        .icon(icon)
+                                        .height(34.0)
+                                        .tooltip(tip)
+                                        .show(&mut child)
+                                        .clicked()
                                     {
-                                        season_open_next = Some(false);
+                                        mark_season_action = Some(!all_watched);
                                     }
                                 }
                             }
@@ -615,7 +651,7 @@ impl App {
                             egui::pos2(brect.left() + side, list_top + idx as f32 * EP_ROW_H),
                             Vec2::new(cw, EP_ROW_H - 6.0),
                         );
-                        if render_episode_row(
+                        let (play, toggle) = render_episode_row(
                             ui,
                             row_rect,
                             detail.id,
@@ -626,8 +662,12 @@ impl App {
                             &self.providers,
                             &self.bus,
                             now,
-                        ) {
+                        );
+                        if play {
                             clicked_episode = Some(ep.number);
+                        }
+                        if toggle {
+                            toggle_episode = Some(ep.number);
                         }
                     }
                 }
@@ -665,6 +705,12 @@ impl App {
         }
         if do_favorite {
             self.toggle_favorite();
+        }
+        if let Some(ep) = toggle_episode {
+            self.toggle_detail_episode_watched(ep);
+        }
+        if let Some(watched) = mark_season_action {
+            self.set_detail_season_watched(watched);
         }
         if let Some(ep) = clicked_episode.or(do_play) {
             self.play_from_detail(ep);
@@ -780,7 +826,9 @@ fn season_field(ui: &mut Ui, current: &str, open: bool) -> egui::Response {
     resp
 }
 
-/// Dibuja una fila de episodio y devuelve `true` si fue pulsada.
+/// Dibuja una fila de episodio y devuelve `(reproducir, alternar_visto)` según lo pulsado:
+/// el cuerpo de la fila reproduce el episodio y el botón circular de la derecha marca o
+/// desmarca el episodio como visto.
 #[allow(clippy::too_many_arguments)]
 fn render_episode_row(
     ui: &mut Ui,
@@ -793,12 +841,24 @@ fn render_episode_row(
     providers: &crate::providers::ProviderHub,
     bus: &crate::core::events::EventBus,
     now: f64,
-) -> bool {
+) -> (bool, bool) {
     let _ = now;
+    let watched = prog.map(|p| p.watched).unwrap_or(false);
     let id = egui::Id::unique(("ep_row", anime_id, ep.number));
     let resp = ui.interact(rect, id, Sense::click());
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
-    let hover = animations::hover_factor(ui, id.with("h"), resp.hovered(), reduced);
+    // Botón propio (creado después de la fila, por tanto encima en el hit-test) para
+    // marcar/desmarcar el episodio como visto sin iniciar la reproducción.
+    let right_c = egui::pos2(rect.right() - 30.0, rect.center().y);
+    let toggle_rect = Rect::from_center_size(right_c, Vec2::splat(36.0));
+    let toggle_id = egui::Id::unique(("ep_watch", anime_id, ep.number));
+    let toggle_resp = ui
+        .interact(toggle_rect, toggle_id, Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand);
+    let toggle_hot = toggle_resp.hovered() || toggle_resp.has_focus();
+    let row_hot = resp.hovered() && !toggle_resp.hovered();
+    let hover = animations::hover_factor(ui, id.with("h"), row_hot, reduced);
+    let thov = animations::hover_factor(ui, toggle_id.with("h"), toggle_hot, reduced);
     let painter = ui.painter().clone();
     if hover > 0.01 {
         painter.rect_filled(
@@ -833,7 +893,6 @@ fn render_episode_row(
 
     let text_x = thumb_rect.right() + 16.0;
     let cy = rect.center().y;
-    let watched = prog.map(|p| p.watched).unwrap_or(false);
     let progress_frac = prog.and_then(|p| {
         if !p.watched && p.duration > 0.0 && p.position > 0.0 {
             Some((p.position / p.duration).clamp(0.0, 1.0) as f32)
@@ -928,19 +987,56 @@ fn render_episode_row(
         }
     }
 
-    // Indicador derecho: visto (check) o reproducir al pasar el cursor.
-    let right_c = egui::pos2(rect.right() - 30.0, cy);
+    // Botón derecho: marcar/desmarcar como visto (verde si está visto, círculo tenue si no).
+    if toggle_hot {
+        painter.circle_filled(
+            right_c,
+            16.0,
+            theme::with_alpha(
+                if watched { theme::SUCCESS } else { theme::TEXT },
+                0.12 * thov,
+            ),
+        );
+    }
+    if toggle_resp.has_focus() {
+        painter.circle_stroke(right_c, 17.0, Stroke::new(1.5, theme::ACCENT));
+    }
     if watched {
-        icons::paint(&painter, icons::CIRCLE_CHECK, right_c, 19.0, theme::SUCCESS);
-    } else if hover > 0.02 {
-        painter.circle_filled(right_c, 17.0, theme::with_alpha(theme::ACCENT, 0.9 * hover));
+        icons::paint(
+            &painter,
+            icons::CIRCLE_CHECK,
+            right_c,
+            21.0,
+            theme::mix(theme::SUCCESS, Color32::WHITE, thov * 0.35),
+        );
+    } else {
+        let a = 0.42 + 0.5 * thov.max(if row_hot { 0.35 * hover } else { 0.0 });
+        icons::paint(
+            &painter,
+            icons::CIRCLE,
+            right_c,
+            21.0,
+            theme::with_alpha(theme::TEXT_SECONDARY, a),
+        );
+    }
+    let tooltip = if watched {
+        "Marcar como no visto"
+    } else {
+        "Marcar como visto"
+    };
+    let toggle_clicked = toggle_resp.on_hover_text(tooltip).clicked();
+
+    // Affordance de reproducción sobre la miniatura al pasar el cursor por la fila.
+    if hover > 0.02 {
+        let c = thumb_rect.center();
+        painter.circle_filled(c, 18.0, Color32::from_black_alpha((165.0 * hover) as u8));
         icons::paint(
             &painter,
             icons::PLAY,
-            right_c + Vec2::new(1.5, 0.0),
-            15.0,
+            c,
+            17.0,
             theme::with_alpha(Color32::WHITE, hover),
         );
     }
-    resp.clicked()
+    (resp.clicked(), toggle_clicked)
 }

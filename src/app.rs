@@ -4,7 +4,8 @@
 use crate::core::config::Config;
 use crate::core::events::{AppEvent, EventBus, SearchOutcome};
 use crate::database::{
-    AnimeStateRow, CacheTable, ContinueItem, Database, EpisodeProgressRow, Favorite, ProgressUpdate,
+    AnimeMarkContext, AnimeStateRow, CacheTable, ContinueItem, Database, EpisodeMark,
+    EpisodeProgressRow, Favorite, ProgressUpdate,
 };
 use crate::models::{CatalogItem, DetailBundle, EpisodeRef, EpisodeRelease};
 use crate::player::playback::{
@@ -1065,6 +1066,98 @@ impl App {
             }
             Err(e) => self.toast(
                 format!("No se pudo actualizar Mi lista: {e}"),
+                ToastKind::Error,
+            ),
+        }
+    }
+
+    // -------------------------------------------------- progreso manual
+
+    /// Marca o desmarca como vistos los episodios indicados de la ficha abierta. Devuelve
+    /// cuántos episodios se actualizaron.
+    fn set_detail_episodes_watched(
+        &mut self,
+        numbers: &[i32],
+        watched: bool,
+    ) -> Result<usize, String> {
+        let Some(st) = self.detail.as_mut() else {
+            return Err("No hay ninguna ficha abierta.".into());
+        };
+        let Some(b) = &st.bundle else {
+            return Err("La ficha aún no está cargada.".into());
+        };
+        let detail = &b.detail;
+        let ctx = AnimeMarkContext {
+            anime_id: detail.id,
+            slug: detail.slug.clone(),
+            title: detail.title.clone(),
+            cover: b.best_cover().to_string(),
+            kind: detail.kind.clone(),
+            year: detail.year,
+            episode_count: st.episodes.len() as i32,
+        };
+        let marks: Vec<EpisodeMark> = st
+            .episodes
+            .iter()
+            .filter(|e| numbers.contains(&e.number))
+            .map(|e| EpisodeMark {
+                episode: e.number,
+                title: e.title.clone(),
+                thumbnail: e.thumbnail.clone(),
+                duration: st
+                    .progress
+                    .get(&e.number)
+                    .map(|p| p.duration)
+                    .unwrap_or(0.0),
+            })
+            .collect();
+        if marks.is_empty() {
+            return Ok(0);
+        }
+        self.db
+            .set_episodes_watched(&ctx, &marks, watched)
+            .map_err(|e| e.to_string())?;
+        let count = marks.len();
+        st.refresh_db(&self.db);
+        self.mylist.dirty = true;
+        Ok(count)
+    }
+
+    /// Alterna visto / no visto en un episodio de la ficha abierta.
+    pub fn toggle_detail_episode_watched(&mut self, episode: i32) {
+        let watched_now = self
+            .detail
+            .as_ref()
+            .and_then(|st| st.progress.get(&episode))
+            .map(|p| p.watched)
+            .unwrap_or(false);
+        if let Err(e) = self.set_detail_episodes_watched(&[episode], !watched_now) {
+            self.toast(
+                format!("No se pudo actualizar el episodio: {e}"),
+                ToastKind::Error,
+            );
+        }
+    }
+
+    /// Marca o desmarca como vistos todos los episodios de la temporada abierta en la ficha.
+    pub fn set_detail_season_watched(&mut self, watched: bool) {
+        let numbers: Vec<i32> = self
+            .detail
+            .as_ref()
+            .map(|st| st.episodes.iter().map(|e| e.number).collect())
+            .unwrap_or_default();
+        match self.set_detail_episodes_watched(&numbers, watched) {
+            Ok(n) if n > 0 => {
+                let msg = if watched {
+                    format!("Temporada marcada como vista · {n} episodios")
+                } else {
+                    format!("Temporada desmarcada · {n} episodios")
+                };
+                self.toast(msg, ToastKind::Info);
+            }
+            Ok(_) => {}
+            Err(e) => self.toast(
+                format!("No se pudo actualizar la temporada: {e}"),
                 ToastKind::Error,
             ),
         }

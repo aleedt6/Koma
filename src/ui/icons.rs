@@ -52,6 +52,7 @@ pub const CIRCLE_PLAY: &str = "\u{E080}";
 pub const CLAPPERBOARD: &str = "\u{E29B}";
 pub const LIBRARY: &str = "\u{E100}";
 pub const LAYOUT_GRID: &str = "\u{E0FF}";
+pub const CIRCLE: &str = "\u{E076}";
 pub const CIRCLE_CHECK: &str = "\u{E226}";
 pub const CIRCLE_X: &str = "\u{E084}";
 pub const FOLDER_OPEN: &str = "\u{E247}";
@@ -129,6 +130,7 @@ mod tests {
             HOME,
             COMPASS,
             BOOKMARK,
+            CIRCLE,
             CIRCLE_CHECK,
             CIRCLE_ALERT,
             MAXIMIZE,

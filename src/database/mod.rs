@@ -74,6 +74,27 @@ pub struct ProgressUpdate {
     pub episode_count: i32,
 }
 
+/// Metadatos mínimos del anime para marcar episodios como vistos sin reproducirlos.
+#[derive(Debug, Clone)]
+pub struct AnimeMarkContext {
+    pub anime_id: i64,
+    pub slug: String,
+    pub title: String,
+    pub cover: String,
+    pub kind: String,
+    pub year: Option<i32>,
+    pub episode_count: i32,
+}
+
+/// Episodio que se marca o desmarca manualmente como visto.
+#[derive(Debug, Clone)]
+pub struct EpisodeMark {
+    pub episode: i32,
+    pub title: Option<String>,
+    pub thumbnail: String,
+    pub duration: f64,
+}
+
 /// Elemento listo para la fila "Continuar viendo".
 #[derive(Debug, Clone, PartialEq)]
 pub struct ContinueItem {
@@ -405,6 +426,123 @@ impl Database {
         for up in updates {
             self.save_progress(up)?;
         }
+        Ok(())
+    }
+
+    /// Marca (`watched = true`) o desmarca (`false`) como vistos un conjunto de episodios sin
+    /// pasar por el reproductor.
+    ///
+    /// - Al marcar: el episodio queda `watched = 1` (con la duración conocida como posición) y
+    ///   `last_episode` avanza al mayor episodio marcado.
+    /// - Al desmarcar: el episodio deja de estar visto y pierde el progreso parcial;
+    ///   `last_episode` se recalcula con el mayor episodio que conserve actividad.
+    /// - En ambos casos se recalcula `completed` (todos los episodios del anime vistos), por lo
+    ///   que el anime pasa solo entre «En progreso» y «Finalizados».
+    pub fn set_episodes_watched(
+        &self,
+        ctx: &AnimeMarkContext,
+        marks: &[EpisodeMark],
+        watched: bool,
+    ) -> Result<()> {
+        if marks.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        let now = now_unix();
+        tx.execute(
+            "INSERT INTO anime_state(anime_id, slug, title, cover, kind, year, last_episode, last_episode_title, episode_count, completed, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, NULL, ?7, 0, ?8)
+             ON CONFLICT(anime_id) DO UPDATE SET
+                slug = excluded.slug, title = excluded.title, cover = excluded.cover,
+                kind = excluded.kind, year = excluded.year,
+                episode_count = MAX(anime_state.episode_count, excluded.episode_count),
+                updated_at = excluded.updated_at",
+            params![
+                ctx.anime_id,
+                ctx.slug,
+                ctx.title,
+                ctx.cover,
+                ctx.kind,
+                ctx.year,
+                ctx.episode_count.max(0),
+                now
+            ],
+        )?;
+        for m in marks {
+            if watched {
+                let dur = m.duration.max(0.0);
+                tx.execute(
+                    "INSERT INTO episode_progress(anime_id, episode, position, duration, watched, episode_title, thumbnail, updated_at)
+                     VALUES (?1, ?2, ?3, ?3, 1, ?4, ?5, ?6)
+                     ON CONFLICT(anime_id, episode) DO UPDATE SET
+                        watched = 1,
+                        position = CASE WHEN excluded.duration > 0 THEN excluded.position ELSE episode_progress.position END,
+                        duration = CASE WHEN excluded.duration > 0 THEN excluded.duration ELSE episode_progress.duration END,
+                        episode_title = COALESCE(excluded.episode_title, episode_progress.episode_title),
+                        thumbnail = CASE WHEN excluded.thumbnail <> '' THEN excluded.thumbnail ELSE episode_progress.thumbnail END,
+                        updated_at = excluded.updated_at",
+                    params![ctx.anime_id, m.episode, dur, m.title, m.thumbnail, now],
+                )?;
+            } else {
+                tx.execute(
+                    "UPDATE episode_progress SET watched = 0, position = 0, updated_at = ?3
+                     WHERE anime_id = ?1 AND episode = ?2",
+                    params![ctx.anime_id, m.episode, now],
+                )?;
+            }
+        }
+        if watched {
+            if let Some(top) = marks.iter().max_by_key(|m| m.episode) {
+                tx.execute(
+                    "UPDATE anime_state SET last_episode = ?2, last_episode_title = ?3, updated_at = ?4
+                     WHERE anime_id = ?1 AND (last_episode IS NULL OR last_episode < ?2)",
+                    params![ctx.anime_id, top.episode, top.title, now],
+                )?;
+            }
+        } else {
+            tx.execute(
+                "UPDATE anime_state SET
+                    last_episode = (SELECT MAX(episode) FROM episode_progress WHERE anime_id = ?1 AND (watched = 1 OR position > 0)),
+                    last_episode_title = (SELECT episode_title FROM episode_progress WHERE anime_id = ?1 AND (watched = 1 OR position > 0) ORDER BY episode DESC LIMIT 1),
+                    updated_at = ?2
+                 WHERE anime_id = ?1",
+                params![ctx.anime_id, now],
+            )?;
+        }
+        let episode_count: i32 = tx.query_row(
+            "SELECT episode_count FROM anime_state WHERE anime_id = ?1",
+            params![ctx.anime_id],
+            |r| r.get(0),
+        )?;
+        let watched_count: i32 = tx.query_row(
+            "SELECT COUNT(*) FROM episode_progress WHERE anime_id = ?1 AND watched = 1",
+            params![ctx.anime_id],
+            |r| r.get(0),
+        )?;
+        let completed = episode_count > 0 && watched_count >= episode_count;
+        tx.execute(
+            "UPDATE anime_state SET completed = ?2 WHERE anime_id = ?1",
+            params![ctx.anime_id, completed as i64],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Elimina todo el progreso de un anime (episodios y estado): desaparece de «En progreso»,
+    /// «Finalizados» y «Continuar viendo». Los favoritos de Mi lista no se modifican.
+    pub fn remove_anime_progress(&self, anime_id: i64) -> Result<()> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "DELETE FROM episode_progress WHERE anime_id = ?1",
+            params![anime_id],
+        )?;
+        tx.execute(
+            "DELETE FROM anime_state WHERE anime_id = ?1",
+            params![anime_id],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -811,5 +949,135 @@ mod tests {
             assert_eq!(db.skip_cache_get("k", None).as_deref(), Some("v"));
         }
         let _ = std::fs::remove_file(&path);
+    }
+
+    fn mark_ctx(anime_id: i64, count: i32) -> AnimeMarkContext {
+        AnimeMarkContext {
+            anime_id,
+            slug: format!("anime-{anime_id}"),
+            title: format!("Anime {anime_id}"),
+            cover: "https://cdn.example/cover.jpg".into(),
+            kind: "TV Anime".into(),
+            year: Some(2024),
+            episode_count: count,
+        }
+    }
+
+    fn mark(ep: i32, dur: f64) -> EpisodeMark {
+        EpisodeMark {
+            episode: ep,
+            title: Some(format!("Episodio {ep}")),
+            thumbnail: format!("https://cdn.example/{ep}.jpg"),
+            duration: dur,
+        }
+    }
+
+    #[test]
+    fn marcar_episodios_como_vistos_actualiza_estado_y_finalizados() {
+        let db = Database::open_in_memory().unwrap();
+        let ctx = mark_ctx(50, 3);
+        // Episodio 1 con progreso parcial (no visto).
+        db.save_progress(&update(50, 1, 100.0, 1400.0, None, 3))
+            .unwrap();
+
+        // Marcar el episodio 2 como visto: sigue en progreso y avanza last_episode.
+        db.set_episodes_watched(&ctx, &[mark(2, 1400.0)], true)
+            .unwrap();
+        let p2 = db.episode_progress(50, 2).unwrap();
+        assert!(p2.watched);
+        assert_eq!(p2.position, 1400.0);
+        let state = db.anime_state(50).unwrap();
+        assert_eq!(state.last_episode, Some(2));
+        assert!(!state.completed);
+        let in_progress: Vec<i64> = db
+            .anime_states()
+            .into_iter()
+            .filter(|s| !s.completed && s.last_episode.is_some())
+            .map(|s| s.anime_id)
+            .collect();
+        assert_eq!(in_progress, vec![50]);
+
+        // Marcar los episodios restantes (1 y 3): finalizado y fuera de «Continuar viendo».
+        db.set_episodes_watched(&ctx, &[mark(1, 1400.0), mark(3, 1400.0)], true)
+            .unwrap();
+        let state = db.anime_state(50).unwrap();
+        assert_eq!(state.last_episode, Some(3));
+        assert!(state.completed);
+        assert!(db.continue_watching().is_empty());
+
+        // Desmarcar el episodio 3: vuelve a «En progreso» y last_episode pasa al 2 (visto).
+        db.set_episodes_watched(&ctx, &[mark(3, 1400.0)], false)
+            .unwrap();
+        let p3 = db.episode_progress(50, 3).unwrap();
+        assert!(!p3.watched);
+        assert_eq!(p3.position, 0.0);
+        let state = db.anime_state(50).unwrap();
+        assert!(!state.completed);
+        assert_eq!(state.last_episode, Some(2));
+
+        // Desmarcar la temporada completa: sin actividad, last_episode vuelve a NULL.
+        db.set_episodes_watched(&ctx, &[mark(1, 1400.0), mark(2, 1400.0)], false)
+            .unwrap();
+        let state = db.anime_state(50).unwrap();
+        assert_eq!(state.last_episode, None);
+        assert!(!state.completed);
+        assert!(db
+            .anime_states()
+            .iter()
+            .all(|s| s.last_episode.is_none() && !s.completed));
+    }
+
+    #[test]
+    fn marcar_visto_sin_estado_previo_crea_el_estado_del_anime() {
+        let db = Database::open_in_memory().unwrap();
+        let ctx = mark_ctx(77, 2);
+        db.set_episodes_watched(&ctx, &[mark(1, 0.0)], true)
+            .unwrap();
+        let state = db.anime_state(77).unwrap();
+        assert_eq!(state.slug, "anime-77");
+        assert_eq!(state.episode_count, 2);
+        assert_eq!(state.last_episode, Some(1));
+        assert!(!state.completed);
+        assert!(db.episode_progress(77, 1).unwrap().watched);
+
+        // Marcar el resto completa el anime.
+        db.set_episodes_watched(&ctx, &[mark(2, 0.0)], true)
+            .unwrap();
+        assert!(db.anime_state(77).unwrap().completed);
+    }
+
+    #[test]
+    fn quitar_progreso_elimina_el_anime_de_en_progreso_y_finalizados() {
+        let db = Database::open_in_memory().unwrap();
+        // Anime 1 en progreso, anime 2 finalizado, anime 3 con favorito pero sin progreso.
+        db.save_progress(&update(1, 1, 200.0, 1400.0, None, 4))
+            .unwrap();
+        db.set_episodes_watched(&mark_ctx(2, 1), &[mark(1, 1400.0)], true)
+            .unwrap();
+        let fav = Favorite {
+            anime_id: 3,
+            slug: "anime-3".into(),
+            title: "Anime 3".into(),
+            cover: String::new(),
+            kind: String::new(),
+            synopsis: String::new(),
+            year: None,
+            added_at: 0,
+        };
+        db.toggle_favorite(&fav).unwrap();
+
+        db.remove_anime_progress(1).unwrap();
+        assert!(db.anime_state(1).is_none());
+        assert!(db.episode_progress(1, 1).is_none());
+        assert!(db.continue_watching().is_empty());
+
+        db.remove_anime_progress(2).unwrap();
+        assert!(db.anime_state(2).is_none());
+        assert!(db.anime_states().is_empty());
+
+        // Un anime sin progreso no se ve afectado y los favoritos nunca se tocan.
+        db.remove_anime_progress(3).unwrap();
+        assert!(db.is_favorite(3));
+        assert!(db.favorites().len() == 1);
     }
 }
