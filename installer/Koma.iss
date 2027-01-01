@@ -9,7 +9,7 @@
 ; terminar, que es lo que usa el actualizador automático de la propia aplicación.
 
 #ifndef AppVersion
-  #define AppVersion "1.1.1"
+  #define AppVersion "1.1.2"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\staging"
