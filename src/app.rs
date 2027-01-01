@@ -1854,11 +1854,10 @@ impl App {
                         }
                     }
                     Ok(None) => {
+                        // El estado «Al día» se refleja en la propia sección de Ajustes; no hace
+                        // falta un aviso emergente adicional.
                         self.update.status = UpdateStatus::UpToDate;
                         self.update.last_checked_at = Some(self.last_frame_time);
-                        if manual {
-                            self.toast("Koma ya está actualizado.", ToastKind::Info);
-                        }
                     }
                     Err(e) => {
                         if manual {

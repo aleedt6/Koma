@@ -224,8 +224,10 @@ impl App {
             ToastKind::Info => icons::INFO,
             ToastKind::Error => icons::CIRCLE_ALERT,
         };
+        // Los avisos van en `Order::Tooltip` (no interactivos) para que se vean también por
+        // encima de modales y popovers.
         egui::Area::new(egui::Id::unique("toast_area"))
-            .order(Order::Foreground)
+            .order(Order::Tooltip)
             .anchor(Align2::CENTER_BOTTOM, [0.0, -26.0])
             .interactable(false)
             .show(ui.ctx(), |ui| {
@@ -264,8 +266,12 @@ impl App {
         let now = ctx.input(|i| i.time);
         let before = self.cfg.clone();
         // Fondo atenuado que bloquea la interacción con el resto de la aplicación.
+        // Va en `Order::Middle`: por encima de paneles y contenido, pero siempre por debajo
+        // del modal (`Order::Foreground`). Si compartiera orden con el modal, al pulsar fuera
+        // para cerrarlo egui lo marcaría como «capa superior» y en la siguiente apertura el
+        // fondo quedaría pintado por encima del modal (oscureciéndolo y bloqueando sus clics).
         let overlay = egui::Area::new(egui::Id::unique("settings_overlay"))
-            .order(Order::Foreground)
+            .order(Order::Middle)
             .fixed_pos(screen.min)
             .show(&ctx, |ui| {
                 let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
@@ -736,9 +742,9 @@ mod tests {
 
         let run_frame = |time: f64, events: Vec<Event>| {
             let mut output = ctx.run_pass(raw_frame(time, events), |ctx| {
-                // Fondo atenuado (bloquea el resto de la app).
+                // Fondo atenuado (bloquea el resto de la app): `Middle`, siempre bajo el modal.
                 let overlay = egui::Area::new(Id::unique("t_settings_overlay"))
-                    .order(Order::Foreground)
+                    .order(Order::Middle)
                     .fixed_pos(screen.min)
                     .show(ctx, |ui| {
                         let (_rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
@@ -948,6 +954,45 @@ mod tests {
             overlay_clicks.get(),
             0,
             "el overlay robó algún clic del modal"
+        );
+
+        // 4) Clic fuera del modal (sobre el fondo): lo cierra; después, el modal debe seguir
+        //    recibiendo clics (el overlay no puede quedar marcado por encima del modal).
+        let outside = egui::pos2(40.0, 40.0);
+        t += 0.05;
+        run_frame(t, vec![Event::PointerMoved(outside)]);
+        t += 0.05;
+        run_frame(t, vec![press_release(outside, true)]);
+        t += 0.05;
+        run_frame(t, vec![press_release(outside, false)]);
+        t += 0.05;
+        run_frame(t, vec![]);
+        assert_eq!(
+            overlay_clicks.get(),
+            1,
+            "el clic fuera del modal no llegó al fondo"
+        );
+        for _ in 0..3 {
+            t += 0.05;
+            run_frame(t, vec![]);
+        }
+        // Segundo clic en el interruptor: debe alternar de nuevo y no tocar el fondo.
+        t += 0.05;
+        run_frame(t, vec![Event::PointerMoved(tp)]);
+        t += 0.05;
+        run_frame(t, vec![press_release(tp, true)]);
+        t += 0.05;
+        run_frame(t, vec![press_release(tp, false)]);
+        t += 0.05;
+        run_frame(t, vec![]);
+        assert!(
+            !reduced.get(),
+            "tras cerrar con un clic fuera, el interruptor del modal dejó de recibir clics"
+        );
+        assert_eq!(
+            overlay_clicks.get(),
+            1,
+            "tras un clic fuera, el overlay quedó por encima del modal y robó el siguiente clic"
         );
     }
 }
