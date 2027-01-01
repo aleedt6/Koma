@@ -357,15 +357,67 @@ impl App {
                         setting_row(ui, "Reproducción automática", None, |ui| {
                             toggle(ui, "Reproducción automática", &mut self.cfg.autoplay_next);
                         });
-                        setting_row(ui, "Audio preferido", None, |ui| {
-                            let mut sel = usize::from(self.cfg.prefer_dub);
-                            if segmented(ui, "cfg_audio", &["Subtitulado", "Doblado"], &mut sel) {
-                                self.cfg.prefer_dub = sel == 1;
-                            }
+                        setting_row(ui, "Idioma preferido", None, |ui| {
+                            let options = [
+                                ("auto", "Automático"),
+                                ("sub", "Subtitulado"),
+                                ("latino", "Español latino"),
+                                ("castellano", "Español castellano"),
+                                ("original", "Idioma original"),
+                            ];
+                            let current = self.cfg.audio_language.clone();
+                            let label = options
+                                .iter()
+                                .find(|(k, _)| *k == current)
+                                .map(|(_, l)| *l)
+                                .unwrap_or("Automático");
+                            egui::ComboBox::from_id_salt("cfg_lang")
+                                .selected_text(label)
+                                .width(180.0)
+                                .show_ui(ui, |ui| {
+                                    for (key, text) in options {
+                                        ui.selectable_value(
+                                            &mut self.cfg.audio_language,
+                                            key.to_string(),
+                                            text,
+                                        );
+                                    }
+                                });
+                        });
+                        setting_row(ui, "Calidad preferida", None, |ui| {
+                            let options = [
+                                ("auto", "Automática"),
+                                ("480p", "480p"),
+                                ("720p", "720p"),
+                                ("1080p", "1080p"),
+                                ("1440p", "1440p"),
+                                ("2160p", "2160p"),
+                            ];
+                            let current = self.cfg.preferred_quality.clone();
+                            let label = options
+                                .iter()
+                                .find(|(k, _)| *k == current)
+                                .map(|(_, l)| *l)
+                                .unwrap_or("Automática");
+                            egui::ComboBox::from_id_salt("cfg_quality")
+                                .selected_text(label)
+                                .width(168.0)
+                                .show_ui(ui, |ui| {
+                                    for (key, text) in options {
+                                        ui.selectable_value(
+                                            &mut self.cfg.preferred_quality,
+                                            key.to_string(),
+                                            text,
+                                        );
+                                    }
+                                });
+                        });
+                        setting_row(ui, "Usar otro idioma si falta", None, |ui| {
+                            toggle(ui, "Usar otro idioma si falta", &mut self.cfg.accept_other_audio);
                         });
                         setting_row(ui, "Servidor preferido", None, |ui| {
                             let options = [
-                                ("auto", "Automático"),
+                                ("auto", "Automático — Mejor disponible"),
                                 ("HLS", "HLS"),
                                 ("MP4Upload", "MP4Upload"),
                                 ("YourUpload", "YourUpload"),
@@ -375,10 +427,10 @@ impl App {
                                 .iter()
                                 .find(|(k, _)| *k == current)
                                 .map(|(_, l)| *l)
-                                .unwrap_or("Automático");
+                                .unwrap_or("Automático — Mejor disponible");
                             egui::ComboBox::from_id_salt("cfg_server")
                                 .selected_text(label)
-                                .width(168.0)
+                                .width(220.0)
                                 .show_ui(ui, |ui| {
                                     for (key, text) in options {
                                         ui.selectable_value(
@@ -390,13 +442,13 @@ impl App {
                                 });
                         });
 
-                        ui.add_space(8.0);
+                        ui.add_space(4.0);
                         section_title(ui, "Saltar contenido");
                         setting_skip_mode(ui, "Openings", &mut self.cfg.skip_openings);
                         setting_skip_mode(ui, "Endings", &mut self.cfg.skip_endings);
                         setting_skip_mode(ui, "Recapitulaciones", &mut self.cfg.skip_recaps);
 
-                        ui.add_space(8.0);
+                        ui.add_space(4.0);
                         section_title(ui, "Rendimiento");
                         setting_row(
                             ui,
@@ -435,7 +487,7 @@ impl App {
                                 });
                         });
 
-                        ui.add_space(8.0);
+                        ui.add_space(4.0);
                         section_title_with_action(ui, "Datos", |ui| {
                             if Button::secondary("Limpiar caché").height(32.0).show(ui).clicked()
                             {
@@ -456,7 +508,7 @@ impl App {
                         }
 
                         // ---- Actualizaciones (GitHub Releases) ----
-                        ui.add_space(8.0);
+                        ui.add_space(4.0);
                         let (status_text, status_color, can_check, can_install) =
                             match &self.update.status {
                                 UpdateStatus::Idle => (
@@ -591,7 +643,7 @@ fn section_title(ui: &mut Ui, text: &str) {
 }
 
 fn section_title_with_action(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 32.0), Sense::hover());
     ui.painter().text(
         egui::pos2(rect.left(), rect.center().y),
         egui::Align2::LEFT_CENTER,
@@ -609,7 +661,7 @@ fn section_title_with_action(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)
 }
 
 fn setting_row(ui: &mut Ui, title: &str, desc: Option<&str>, control: impl FnOnce(&mut Ui)) {
-    let row_h = if desc.is_some() { 42.0 } else { 36.0 };
+    let row_h = if desc.is_some() { 40.0 } else { 32.0 };
     ui.allocate_ui_with_layout(
         Vec2::new(ui.available_width(), row_h),
         Layout::left_to_right(Align::Center),

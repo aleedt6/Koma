@@ -36,9 +36,14 @@ Un clic sobre el vídeo pausa o reanuda; doble clic alterna la pantalla completa
 
 ## Ajustes
 
-El icono de engranaje abre los ajustes: reproducción automática, audio y servidor preferidos,
-saltos de openings, endings y recapitulaciones, decodificación por hardware, caché de imágenes,
-descargas simultáneas, limpieza de la caché local y actualizaciones.
+El icono de engranaje abre los ajustes: reproducción automática, idioma preferido (subtitulado,
+español latino, español castellano o idioma original), calidad preferida, opción de usar otro
+idioma si falta el preferido, servidor preferido, saltos de openings, endings y
+recapitulaciones, decodificación por hardware, caché de imágenes, descargas simultáneas,
+limpieza de la caché local y actualizaciones.
+
+Koma reúne automáticamente catálogo, fichas y fuentes de varios proveedores de anime y elige la
+mejor fuente disponible; si una falla, cambia a otra sin que tengas que configurarla.
 
 ## Actualizaciones
 
@@ -54,4 +59,5 @@ Koma comprueba al iniciar si hay una versión nueva. Para instalar una actualiza
   **Desinstalar Koma** de la carpeta del programa.
 
 Koma no tiene cuentas ni anuncios. El catálogo, las imágenes y los vídeos proceden de servicios
-externos de anime; tu progreso se guarda únicamente en este equipo.
+externos de anime; tu progreso, ajustes y estadísticas de reproducción se guardan únicamente en
+este equipo.

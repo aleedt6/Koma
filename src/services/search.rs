@@ -330,6 +330,69 @@ pub async fn search_with_alternate_titles(
     })
 }
 
+/// Fusiona el resultado nativo con los resultados externos. Si AnimeAV1 falla pero hay
+/// resultados de otros proveedores, la búsqueda sigue funcionando; los duplicados por
+/// título normalizado se eliminan conservando primero el resultado nativo.
+pub fn merge_search_results(
+    native: crate::core::errors::PResult<crate::core::events::SearchOutcome>,
+    addon: Vec<CatalogItem>,
+) -> crate::core::errors::PResult<crate::core::events::SearchOutcome> {
+    use crate::core::events::SearchOutcome;
+    use crate::models::SearchPage;
+    use crate::providers::stremio;
+
+    match native {
+        Ok(outcome) => {
+            let native_media = outcome.page.media;
+            let native_total = outcome.page.total_results;
+            let media = stremio::merge_catalog_items(vec![native_media, addon]);
+            let total_results = native_total.max(media.len() as u32);
+            let page = SearchPage {
+                media,
+                total_results,
+                ..outcome.page
+            };
+            Ok(SearchOutcome {
+                page,
+                links: outcome.links,
+            })
+        }
+        Err(err) => {
+            if addon.is_empty() {
+                return Err(err);
+            }
+            let total_results = addon.len() as u32;
+            Ok(SearchOutcome {
+                page: SearchPage {
+                    current_page: 1,
+                    has_next_page: false,
+                    previous_page: None,
+                    next_page: None,
+                    total_pages: 1,
+                    total_results,
+                    media: addon,
+                },
+                links: Vec::new(),
+            })
+        }
+    }
+}
+
+/// Búsqueda unificada: AnimeAV1 (con títulos alternativos) y proveedores externos del
+/// addon se consultan en paralelo; se fusionan sin duplicados y sin descartar resultados
+/// si uno de los proveedores falla.
+pub async fn search_unified(
+    providers: &crate::providers::ProviderHub,
+    db: &crate::database::Database,
+    text: &str,
+) -> crate::core::errors::PResult<crate::core::events::SearchOutcome> {
+    let (native, addon) = tokio::join!(
+        search_with_alternate_titles(providers, db, text),
+        crate::services::aggregator::search_all(&providers.stremio, db, text)
+    );
+    merge_search_results(native, addon)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -453,5 +516,58 @@ mod tests {
         );
         assert_eq!(merged.len(), 3);
         assert_eq!(merged[2].slug, "c");
+    }
+
+    #[test]
+    fn busqueda_unificada_fusiona_duplicados_y_tolera_fallo_nativo() {
+        use crate::core::errors::ProviderError;
+        use crate::core::events::SearchOutcome;
+        use crate::models::SearchPage;
+        let item = |id: i64, slug: &str, title: &str| CatalogItem {
+            id,
+            title: title.into(),
+            cover: String::new(),
+            synopsis: String::new(),
+            slug: slug.into(),
+            kind: "TV Anime".into(),
+            url: String::new(),
+        };
+        let native = Ok(SearchOutcome {
+            page: SearchPage {
+                current_page: 1,
+                has_next_page: true,
+                total_pages: 2,
+                total_results: 1,
+                media: vec![item(1, "sousou-no-frieren", "Sousou no Frieren")],
+                ..Default::default()
+            },
+            links: vec![],
+        });
+        let merged = merge_search_results(
+            native,
+            vec![
+                item(2, "tioanime:sousou-no-frieren", "Sousou no Frieren"),
+                item(3, "latanime:grotesqqque", "GROTESQQQUE Latino"),
+            ],
+        )
+        .unwrap();
+        assert_eq!(merged.page.media.len(), 2);
+        assert_eq!(merged.page.media[0].slug, "sousou-no-frieren");
+        assert_eq!(merged.page.media[1].slug, "latanime:grotesqqque");
+        assert!(merged.page.has_next_page);
+
+        // AnimeAV1 caído: los proveedores externos mantienen el catálogo operativo.
+        let fallback = merge_search_results(
+            Err(ProviderError::Network("sin red".into())),
+            vec![item(4, "tioanime:spirit-circle", "Spirit Circle")],
+        )
+        .unwrap();
+        assert_eq!(fallback.page.media.len(), 1);
+        assert_eq!(fallback.page.media[0].slug, "tioanime:spirit-circle");
+
+        // Todos los proveedores caídos: se propaga el error nativo.
+        assert!(
+            merge_search_results(Err(ProviderError::Network("sin red".into())), vec![]).is_err()
+        );
     }
 }

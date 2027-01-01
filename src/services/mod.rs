@@ -1,7 +1,10 @@
+pub mod aggregator;
 pub mod home;
+pub mod identity;
 pub mod images;
 pub mod network;
 pub mod paths;
+pub mod scoring;
 pub mod search;
 pub mod skip;
 pub mod update;

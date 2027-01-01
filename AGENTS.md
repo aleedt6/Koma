@@ -82,6 +82,45 @@ Resolución de streams (verificada):
   conservación de la posición al cambiar de servidor. La UI solo muestra el selector de servidor
   cuando es necesario.
 
+### Agregador multiproveedor (v1.2.0)
+
+- **AnimeAV1** sigue siendo el proveedor nativo principal; el resto se integra sin pestañas,
+  insignias ni selección manual obligatoria, mediante un único catálogo y una única ficha.
+- **Cliente Stremio nativo** (`src/providers/stremio.rs`): consume por HTTP/JSON el addon
+  público AnimES (`manifest.json`, `catalog`, `meta`, `stream`) con `reqwest`/`serde`; nunca
+  instala Stremio ni ejecuta Node/JavaScript de terceros. Proveedores verificados con
+  catálogo, ficha y streams: `tioanime`, `henaojara`, `latanime`, `porygonsubs` (claves de
+  slug `proveedor:id`, p. ej. `tioanime:sousou-no-frieren`).
+- Solo se aceptan streams con URL multimedia directa (`mp4`, `m3u8`, `webm`, `mkv`, `mov`),
+  respetando `Referer`/`User-Agent` de `behaviorHints.proxyHeaders`. Se descartan torrents,
+  YouTube y páginas HTML/iframe; nunca se pasa HTML a libmpv.
+- **Identidad**: `anime_id` canónico estable por título normalizado + año + formato para
+  fichas externas; IDs sintéticos en rango alto; `provider_entries` asocia proveedores a la
+  ficha y `anime_id_map` guarda las correspondencias Fribb (`anime-list-full.json`, TTL 7 días,
+  descarga en segundo plano). AniList se valida también por título cuando la ficha externa no
+  trae `malId` (`metadata_by_title`).
+- **Fusión**: catálogos concurrentes deduplicados por título normalizado (quitando sufijos de
+  idioma); nunca se fusionan temporadas distintas, películas, OVAs, especiales ni remakes
+  (marcadores de temporada, año, formato y número de episodios deben cuadrar). Se fusionan
+  episodios faltantes de otros proveedores. Las fuentes de un episodio se piden en paralelo
+  al proveedor base y a los asociados, deduplicando por URL.
+- **Selección**: preferencias de idioma (`Automático`, `Subtitulado`, `Español latino`,
+  `Español castellano`, `Idioma original`), `Usar otro idioma si falta`, `Calidad preferida`
+  (`Automática`/`480p`/`720p`/`1080p`/`1440p`/`2160p`), servidor preferido
+  (`Automático — Mejor disponible`). Puntuación dinámica 0-100 con estadísticas locales
+  (`server_stats`: intentos, éxitos, errores, interrupciones, tiempo hasta primer fotograma,
+  buffering, resoluciones, última reproducción/error); las fuentes nuevas parten neutras.
+  Fallback automático con aviso «Cambiando de servidor…», sin bucles infinitos.
+- **Registros**: nunca escribir tokens, cookies ni URLs firmadas completas en `koma.log`
+  (solo esquema y host). Los diagnósticos van al registro, no a la interfaz.
+- **Persistencia**: migración aditiva v3 (`server_stats`, `anime_id_map`, `provider_entries`).
+  Antes de migrar una base existente se guarda una copia `koma.db.bak-v<versión>` junto a ella;
+  nunca se borran historial, progreso ni favoritos.
+- **Pendientes conocidos**: JKAnime, MonosChinos y AnimeJL no están integrados (el addon no los
+  sirve por bloqueos/anti-bot y sus scrapers dependen de JavaScript/Cloudflare); Apotoxin
+  Fansub solo se anuncia en streams del addon para Detective Conan y no se verificó como
+  fuente independiente. No afirmar que funcionan sin comprobarlo.
+
 ## 4. Reproducción (libmpv)
 
 - Se usa la Render API de libmpv (`render.h` / `render_gl.h`): `mpv_render_context_create`,
@@ -256,6 +295,15 @@ cargo build --release
 
 Pruebas de aceptación y auditoría visual en `README.md`. Cualquier prueba no realizada debe
 indicarse explícitamente en la entrega.
+
+## 9 bis. Persistencia y migraciones
+
+- Cualquier cambio de esquema SQLite debe ser una migración aditiva nueva en
+  `src/database/migrations.rs` (nunca modificar migraciones ya publicadas).
+- Antes de aplicar migraciones sobre una base existente, `Database::open` crea una copia de
+  respaldo `koma.db.bak-v<versión>`; no aplicar migraciones destructivas ni perder progreso.
+- Las tablas de la v3 (`server_stats`, `anime_id_map`, `provider_entries`) son caché/estado
+  reconstruible salvo `provider_entries`, que se regenera al abrir cada ficha.
 
 ## 10. Skills de diseño y simplificación
 

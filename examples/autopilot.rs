@@ -3,7 +3,7 @@
 //!
 //! Uso: cargo run --example autopilot
 //! Variables: `KOMA_DATA_DIR` (perfil aislado), `KOMA_AUTO_OUT` (carpeta de salida),
-//! `KOMA_AUTO_SCRIPT` (main | features | resume | layout | marks), `KOMA_AUTO_SIZE`, `KOMA_AUTO_ZOOM`,
+//! `KOMA_AUTO_SCRIPT` (main | features | resume | layout | marks | multi), `KOMA_AUTO_SIZE`, `KOMA_AUTO_ZOOM`,
 //! `KOMA_AUTO_POS` y `KOMA_LOG`. Se aceptan los alias históricos `ANIMEPLAYER_*`.
 
 use koma::app::{App, ExploreFilters, FilterKind, MyTab, PlayerMenu, Route, Tab, ToastKind};
@@ -137,6 +137,7 @@ fn main() -> eframe::Result<()> {
                 "resume" => build_resume(&mut steps, out_clone.clone()),
                 "layout" => build_layout(&mut steps, out_clone.clone()),
                 "marks" => build_marks(&mut steps, out_clone.clone()),
+                "multi" => build_multi(&mut steps, out_clone.clone()),
                 _ => build_script(&mut steps, out_clone.clone()),
             }
             let now = cc.egui_ctx.input(|i| i.time);
@@ -952,6 +953,91 @@ fn build_layout(steps: &mut Vec<Step>, out_dir: PathBuf) {
 /// Progreso manual: marcar/desmarcar un episodio, marcar la temporada completa, ver el anime
 /// en «Finalizados», desmarcar un episodio (vuelve a «En progreso») y quitarlo de ahí.
 /// Usa los mismos métodos que invocan los botones de la interfaz.
+/// Flujo multiproveedor: ficha de un anime exclusivo de un proveedor externo, reproducción
+/// con stream directo del addon y búsqueda unificada.
+fn build_multi(steps: &mut Vec<Step>, out_dir: PathBuf) {
+    push(steps, 0, "ir a inicio", |app, _ctx| app.go_tab(Tab::Home));
+    push_wait(
+        steps,
+        0,
+        30000,
+        "esperar catálogo de Inicio",
+        |app| app.home.data.is_some() && !app.home.loading,
+        |_, _| {},
+    );
+    push_shot(steps, 1200, "inicio", &out_dir, "U1_home");
+    push(steps, 300, "abrir ficha externa", |app, _ctx| {
+        app.open_detail("latanime:frieren-mas-alla-del-final-del-viaje-latino")
+    });
+    push_wait(
+        steps,
+        0,
+        30000,
+        "esperar ficha externa",
+        |app| {
+            app.detail
+                .as_ref()
+                .map(|d| d.bundle.is_some() && !d.loading)
+                .unwrap_or(false)
+        },
+        |_, _| {},
+    );
+    push_shot(steps, 1500, "ficha externa", &out_dir, "U2_detail_external");
+    push(steps, 200, "reproducir episodio externo", |app, _ctx| {
+        app.play_from_detail(1)
+    });
+    push_wait(
+        steps,
+        0,
+        45000,
+        "esperar reproducción externa",
+        |app| {
+            app.player
+                .as_ref()
+                .map(|p| {
+                    matches!(
+                        p.session.state,
+                        koma::player::playback::PlaybackState::Playing
+                    ) && p.session.position >= 1.0
+                })
+                .unwrap_or(false)
+        },
+        |_, _| {},
+    );
+    push(steps, 100, "pausar para mostrar controles", |app, ctx| {
+        let now = ctx.input(|i| i.time);
+        if let Some(p) = app.player.as_mut() {
+            let _ = p.session.toggle_pause();
+            p.last_activity = now;
+        }
+    });
+    push_shot(
+        steps,
+        500,
+        "reproductor externo",
+        &out_dir,
+        "U3_player_external",
+    );
+    push(steps, 200, "salir y abrir explorar", |app, _ctx| {
+        app.exit_player();
+        app.go_tab(Tab::Explore);
+    });
+    push(steps, 300, "buscar título externo", |app, ctx| {
+        app.explore.query = "Frieren: Más allá del final del viaje".into();
+        app.explore.pending = true;
+        app.explore.pending_since = ctx.input(|i| i.time) - 1.0;
+    });
+    push_wait(
+        steps,
+        0,
+        25000,
+        "esperar búsqueda unificada",
+        |app| !app.explore.loading && !app.explore.items.is_empty(),
+        |_, _| {},
+    );
+    push_shot(steps, 1500, "búsqueda unificada", &out_dir, "U4_search");
+}
+
 fn build_marks(steps: &mut Vec<Step>, out_dir: PathBuf) {
     push_wait(
         steps,

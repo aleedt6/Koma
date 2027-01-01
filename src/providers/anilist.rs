@@ -369,6 +369,44 @@ impl MetadataProvider for AniListProvider {
         }
     }
 
+    async fn metadata_by_title(&self, detail: &AnimeDetail) -> PResult<Option<AniMeta>> {
+        let mut queries: Vec<String> = vec![detail.title.clone()];
+        for alt in detail.alternative_titles.iter().take(2) {
+            if !alt.trim().is_empty() {
+                queries.push(alt.clone());
+            }
+        }
+        let mut valid: Vec<(f32, AniMeta)> = Vec::new();
+        for q in queries {
+            let hits = match self.search_hits(&q, 5).await {
+                Ok(h) => h,
+                Err(_) => continue,
+            };
+            for hit in hits.into_iter().take(3) {
+                if valid.iter().any(|(_, m)| m.mal_id == Some(hit.mal_id)) {
+                    continue;
+                }
+                let Ok(Some(meta)) = self.fetch_by_mal(hit.mal_id).await else {
+                    continue;
+                };
+                if let Some(score) = validate_meta(detail, &meta) {
+                    valid.push((score, meta));
+                }
+            }
+            if !valid.is_empty() {
+                break;
+            }
+        }
+        valid.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+        if let Some((best_score, best_meta)) = valid.first().cloned() {
+            let second = valid.get(1).map(|(s, _)| *s).unwrap_or(0.0);
+            if best_score >= 0.65 && (second == 0.0 || best_score - second >= 0.05) {
+                return Ok(Some(best_meta));
+            }
+        }
+        Ok(None)
+    }
+
     async fn search_hits(&self, query: &str, limit: u32) -> PResult<Vec<MetaSearchHit>> {
         let q = query.trim();
         if q.is_empty() {

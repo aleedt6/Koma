@@ -48,8 +48,15 @@ pub struct Config {
     pub reduced_motion: bool,
     /// Reproduce automáticamente el siguiente episodio al terminar.
     pub autoplay_next: bool,
-    /// Preferir audio doblado (DUB) sobre subtitulado (SUB).
+    /// Preferir audio doblado (DUB) sobre subtitulado (SUB). Compatibilidad histórica.
     pub prefer_dub: bool,
+    /// Idioma preferido: "" (heredado de `prefer_dub`), "sub", "latino", "castellano",
+    /// "original" o "dub".
+    pub audio_language: String,
+    /// Aceptar otro idioma cuando el preferido no está disponible.
+    pub accept_other_audio: bool,
+    /// Calidad preferida: "auto", "480p", "720p", "1080p", "1440p" o "2160p".
+    pub preferred_quality: String,
     /// Servidor preferido: "auto", "HLS", "MP4Upload", "YourUpload"...
     pub preferred_server: String,
     /// Volumen 0-100.
@@ -91,6 +98,9 @@ impl Default for Config {
             reduced_motion: false,
             autoplay_next: true,
             prefer_dub: false,
+            audio_language: String::new(),
+            accept_other_audio: true,
+            preferred_quality: "auto".into(),
             preferred_server: "auto".into(),
             volume: 100.0,
             muted: false,
@@ -125,6 +135,26 @@ impl Config {
         if self.preferred_server.is_empty() {
             self.preferred_server = "auto".into();
         }
+        // Migración del ajuste histórico Subtitulado/Doblado al idioma preferido.
+        if self.audio_language.is_empty() {
+            self.audio_language = if self.prefer_dub {
+                "latino".into()
+            } else {
+                "sub".into()
+            };
+        }
+        if !matches!(
+            self.audio_language.as_str(),
+            "auto" | "sub" | "latino" | "castellano" | "original" | "dub"
+        ) {
+            self.audio_language = "sub".into();
+        }
+        if !matches!(
+            self.preferred_quality.as_str(),
+            "auto" | "480p" | "720p" | "1080p" | "1440p" | "2160p"
+        ) {
+            self.preferred_quality = "auto".into();
+        }
     }
 }
 
@@ -157,13 +187,21 @@ mod tests {
 
     #[test]
     fn deserializa_campos_faltantes_con_default() {
-        let c: Config = serde_json::from_str(r#"{"volume": 42.0}"#).unwrap();
+        let mut c: Config = serde_json::from_str(r#"{"volume": 42.0}"#).unwrap();
         assert_eq!(c.volume, 42.0);
         assert_eq!(c.preferred_server, "auto");
         // Los ajustes de AniSkip son Manual por defecto.
         assert_eq!(c.skip_openings, SkipMode::Manual);
         assert_eq!(c.skip_endings, SkipMode::Manual);
         assert_eq!(c.skip_recaps, SkipMode::Manual);
+        c.clamp();
+        assert_eq!(c.audio_language, "sub");
+        assert_eq!(c.preferred_quality, "auto");
+        assert!(c.accept_other_audio);
+        // Un ajuste histórico con audio doblado se migra a español latino.
+        let mut old: Config = serde_json::from_str(r#"{"prefer_dub": true}"#).unwrap();
+        old.clamp();
+        assert_eq!(old.audio_language, "latino");
     }
 
     #[test]

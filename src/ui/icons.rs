@@ -41,12 +41,18 @@ pub const MONITOR_PLAY: &str = "\u{E485}";
 pub const CIRCLE: &str = "\u{E076}";
 pub const CIRCLE_CHECK: &str = "\u{E226}";
 
+/// El triángulo de PLAY apunta a la derecha: su masa visual queda a la izquierda de la caja
+/// de tinta. Un pequeño desplazamiento hacia la derecha lo centra ópticamente en botones y
+/// superposiciones circulares.
+const PLAY_OPTICAL_SHIFT: f32 = 0.09;
+
 /// Dibuja un icono centrado **ópticamente** en `center` con tamaño `size` (en puntos).
 ///
 /// Los glifos Lucide no tienen su tinta simétrica respecto a la caja tipográfica (el
 /// triángulo de reproducción, por ejemplo, está desplazado). En lugar de centrar la caja
 /// lógica del texto, se mide el rectángulo real de la malla del glifo y se coloca su centro
-/// de tinta exactamente sobre `center`. Devuelve el rectángulo que ocupa la tinta.
+/// de tinta sobre `center` (con un ajuste óptico extra para el triángulo de PLAY).
+/// Devuelve el rectángulo que ocupa la tinta.
 pub fn paint(painter: &Painter, glyph: &str, center: Pos2, size: f32, color: Color32) -> Rect {
     let font = typography::icons(size);
     let galley = painter.layout_no_wrap(glyph.to_owned(), font, color);
@@ -64,7 +70,12 @@ pub fn paint(painter: &Painter, glyph: &str, center: Pos2, size: f32, color: Col
     }
     if let Some(b) = ink {
         if b.is_positive() && b.width() <= size * 2.5 && b.height() <= size * 2.5 {
-            let top_left = center - b.center().to_vec2();
+            let target = if glyph == PLAY {
+                center + egui::vec2(size * PLAY_OPTICAL_SHIFT, 0.0)
+            } else {
+                center
+            };
+            let top_left = target - b.center().to_vec2();
             painter.galley(top_left, galley, color);
             return b.translate(top_left.to_vec2());
         }
@@ -134,8 +145,13 @@ mod tests {
             // En un contexto sin backend las deltas de textura deben descartarse explícitamente.
             output.textures_delta.clear();
             for (g, delta, ink) in deltas {
+                let expected = if g == PLAY {
+                    egui::vec2(size * PLAY_OPTICAL_SHIFT, 0.0)
+                } else {
+                    egui::Vec2::ZERO
+                };
                 assert!(
-                    delta.length() < 0.05,
+                    (delta - expected).length() < 0.05,
                     "icono {g:?} (tamaño {size}) descentrado {delta:?} (tinta {ink:?})"
                 );
                 assert!(

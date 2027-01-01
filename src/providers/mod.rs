@@ -5,6 +5,7 @@ pub mod anilist;
 pub mod animeav1;
 pub mod aniskip;
 pub mod streams;
+pub mod stremio;
 
 use crate::core::errors::PResult;
 use crate::models::{
@@ -57,6 +58,12 @@ pub trait MetadataProvider: Send + Sync {
     /// Busca obras por texto (romaji/inglés) y devuelve sus `malId` para enlazarlas con
     /// el catálogo principal. Nunca se usa para inventar datos de la ficha.
     async fn search_hits(&self, query: &str, limit: u32) -> PResult<Vec<MetaSearchHit>>;
+
+    /// Metadatos para una ficha sin `malId` (proveedores externos), buscando por título y
+    /// validando año, formato y episodios antes de aceptarlos. Por defecto no hace nada.
+    async fn metadata_by_title(&self, _detail: &AnimeDetail) -> PResult<Option<AniMeta>> {
+        Ok(None)
+    }
 }
 
 #[async_trait]
@@ -107,6 +114,7 @@ pub struct ProviderHub {
     pub streams: Arc<dyn StreamProvider>,
     pub images: Arc<dyn ImageProvider>,
     pub skips: Arc<dyn SkipProvider>,
+    pub stremio: Arc<stremio::StremioAddon>,
 }
 
 impl ProviderHub {
@@ -115,6 +123,7 @@ impl ProviderHub {
         let anilist = Arc::new(anilist::AniListProvider::new(http.clone()));
         let streams = Arc::new(streams::EmbedStreamProvider::new(http.clone()));
         let skips = Arc::new(aniskip::AniSkipProvider::new(http.clone()));
+        let stremio = Arc::new(stremio::StremioAddon::new(http.clone()));
         let images = Arc::new(HttpImageProvider {
             http,
             max_bytes: 16 * 1024 * 1024,
@@ -126,6 +135,7 @@ impl ProviderHub {
             streams,
             images,
             skips,
+            stremio,
         }
     }
 

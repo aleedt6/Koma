@@ -388,6 +388,7 @@ impl PlayerSession {
         };
         let start_secs = self.pending_resume.take().unwrap_or(0.0).max(0.0);
         let _ = mpv.set_property_string("referrer", stream.referer.as_deref().unwrap_or(""));
+        let _ = mpv.set_property_string("user-agent", stream.user_agent.as_deref().unwrap_or(""));
         let _ = mpv.set_property_string(
             "start",
             &if start_secs > 1.0 {
@@ -404,7 +405,7 @@ impl PlayerSession {
             "cargando stream {} ({}) → {} (inicio {:.1}s)",
             stream.server,
             stream.audio,
-            stream.url,
+            sanitized_url(&stream.url),
             start_secs
         );
         self.current_stream = Some(stream.clone());
@@ -602,6 +603,11 @@ impl PlayerSession {
 
     pub fn has_subtitles(&self) -> bool {
         !self.subtitle_tracks.is_empty()
+    }
+
+    /// `true` si ya falló alguna fuente en esta sesión (cambio de servidor en curso).
+    pub fn is_fallback(&self) -> bool {
+        !self.failed.is_empty()
     }
 
     fn refresh_tracks(&mut self) {
@@ -1174,6 +1180,17 @@ fn skip_target(iv: &SkipInterval, position: f64, duration: f64) -> f64 {
 
 fn mpv_opt_prop(mpv: Option<Arc<Mpv>>, name: &str) -> Option<String> {
     mpv.and_then(|m| m.get_property_string(name))
+}
+
+/// Solo esquema y host del enlace (nunca tokens, rutas firmadas ni query strings).
+fn sanitized_url(raw: &str) -> String {
+    match url::Url::parse(raw) {
+        Ok(u) => match u.host_str() {
+            Some(h) => format!("{}://{h}/…", u.scheme()),
+            None => "…".to_string(),
+        },
+        Err(_) => "…".to_string(),
+    }
 }
 
 fn short_error(err: &str) -> String {

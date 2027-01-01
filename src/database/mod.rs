@@ -105,6 +105,49 @@ pub struct ContinueItem {
     pub thumbnail: String,
 }
 
+/// Estadísticas locales de reproducción por proveedor/servidor.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ServerStatRow {
+    pub provider: String,
+    pub server: String,
+    pub attempts: i64,
+    pub successes: i64,
+    pub errors: i64,
+    pub interruptions: i64,
+    pub avg_startup_ms: Option<f64>,
+    pub avg_buffering_ms: Option<f64>,
+    pub resolutions: Vec<String>,
+    pub last_success_at: Option<i64>,
+    pub last_error_at: Option<i64>,
+}
+
+/// Correspondencia de identificadores externos (Fribb/anime-lists).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct AnimeIdMapEntry {
+    pub map_key: String,
+    pub kind: String,
+    pub mal_id: Option<i64>,
+    pub anilist_id: Option<i64>,
+    pub kitsu_id: Option<i64>,
+    pub anidb_id: Option<i64>,
+    pub imdb_id: Option<String>,
+    pub tmdb_id: Option<i64>,
+}
+
+/// Entrada de proveedor externo asociada a una ficha canónica.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ProviderEntryRow {
+    pub provider: String,
+    pub provider_id: String,
+    pub canonical_slug: String,
+    pub title: String,
+    pub cover: String,
+    pub year: Option<i32>,
+    pub kind: String,
+    pub episode_count: i32,
+    pub mal_id: Option<i64>,
+}
+
 pub struct Database {
     conn: Mutex<Connection>,
 }
@@ -112,6 +155,27 @@ pub struct Database {
 impl Database {
     pub fn open(path: &Path) -> Result<Self> {
         let conn = Connection::open(path)?;
+        let current: i32 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap_or(0);
+        if current > 0 && current < migrations::latest_version() {
+            // Copia de respaldo antes de aplicar migraciones aditivas sobre datos reales.
+            let file_name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "koma.db".into());
+            let backup = path.with_file_name(format!("{file_name}.bak-v{current}"));
+            if !backup.exists() {
+                let _ = conn.pragma_update(None, "wal_checkpoint", "TRUNCATE");
+                match std::fs::copy(path, &backup) {
+                    Ok(_) => tracing::info!("copia de respaldo de la base: {}", backup.display()),
+                    Err(e) => tracing::warn!(
+                        "no se pudo crear la copia de respaldo {}: {e}",
+                        backup.display()
+                    ),
+                }
+            }
+        }
         Self::init(conn)
     }
 
@@ -689,8 +753,275 @@ impl Database {
         .ok()
         .flatten()
     }
-}
+    // ------------------------------------------------- estadísticas de servidores
 
+    pub fn record_server_attempt(&self, provider: &str, server: &str) {
+        let conn = self.conn.lock();
+        let now = now_unix();
+        let _ = conn.execute(
+            "INSERT INTO server_stats(provider, server, attempts, updated_at)
+             VALUES (?1, ?2, 1, ?3)
+             ON CONFLICT(provider, server) DO UPDATE SET
+                attempts = attempts + 1, updated_at = ?3",
+            params![provider, server, now],
+        );
+    }
+
+    pub fn record_server_success(
+        &self,
+        provider: &str,
+        server: &str,
+        startup_ms: Option<u64>,
+        buffering_ms: Option<u64>,
+        resolution: Option<&str>,
+    ) {
+        let conn = self.conn.lock();
+        let now = now_unix();
+        let startup = startup_ms.unwrap_or(0) as i64;
+        let startup_samples = i64::from(startup_ms.is_some());
+        let buffering = buffering_ms.unwrap_or(0) as i64;
+        let buffering_samples = i64::from(buffering_ms.is_some());
+        let resolution = resolution.unwrap_or("").trim();
+        let _ = conn.execute(
+            "INSERT INTO server_stats(provider, server, successes, total_startup_ms, startup_samples,
+                                      total_buffering_ms, buffering_samples, resolutions, last_success_at, updated_at)
+             VALUES (?1, ?2, 1, ?3, ?4, ?5, ?6, ?7, ?8, ?8)
+             ON CONFLICT(provider, server) DO UPDATE SET
+                successes = successes + 1,
+                total_startup_ms = total_startup_ms + excluded.total_startup_ms,
+                startup_samples = startup_samples + excluded.startup_samples,
+                total_buffering_ms = total_buffering_ms + excluded.total_buffering_ms,
+                buffering_samples = buffering_samples + excluded.buffering_samples,
+                resolutions = CASE
+                    WHEN excluded.resolutions = '' THEN resolutions
+                    WHEN resolutions = '' THEN excluded.resolutions
+                    WHEN instr(',' || resolutions || ',', ',' || excluded.resolutions || ',') > 0 THEN resolutions
+                    ELSE resolutions || ',' || excluded.resolutions
+                END,
+                last_success_at = excluded.last_success_at,
+                updated_at = excluded.updated_at",
+            params![
+                provider,
+                server,
+                startup,
+                startup_samples,
+                buffering,
+                buffering_samples,
+                resolution,
+                now
+            ],
+        );
+    }
+
+    pub fn record_server_error(&self, provider: &str, server: &str) {
+        let conn = self.conn.lock();
+        let now = now_unix();
+        let _ = conn.execute(
+            "INSERT INTO server_stats(provider, server, errors, last_error_at, updated_at)
+             VALUES (?1, ?2, 1, ?3, ?3)
+             ON CONFLICT(provider, server) DO UPDATE SET
+                errors = errors + 1, last_error_at = ?3, updated_at = ?3",
+            params![provider, server, now],
+        );
+    }
+
+    pub fn record_server_interruption(
+        &self,
+        provider: &str,
+        server: &str,
+        buffering_ms: Option<u64>,
+    ) {
+        let conn = self.conn.lock();
+        let now = now_unix();
+        let buffering = buffering_ms.unwrap_or(0) as i64;
+        let samples = i64::from(buffering_ms.is_some());
+        let _ = conn.execute(
+            "INSERT INTO server_stats(provider, server, interruptions, total_buffering_ms,
+                                      buffering_samples, updated_at)
+             VALUES (?1, ?2, 1, ?3, ?4, ?5)
+             ON CONFLICT(provider, server) DO UPDATE SET
+                interruptions = interruptions + 1,
+                total_buffering_ms = total_buffering_ms + excluded.total_buffering_ms,
+                buffering_samples = buffering_samples + excluded.buffering_samples,
+                updated_at = excluded.updated_at",
+            params![provider, server, buffering, samples, now],
+        );
+    }
+
+    pub fn server_stats(&self) -> Vec<ServerStatRow> {
+        let conn = self.conn.lock();
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT provider, server, attempts, successes, errors, interruptions,
+                    total_startup_ms, startup_samples, total_buffering_ms, buffering_samples,
+                    resolutions, last_success_at, last_error_at
+             FROM server_stats ORDER BY provider, server",
+        ) else {
+            return Vec::new();
+        };
+        stmt.query_map([], |r| {
+            let startup_total: i64 = r.get(6)?;
+            let startup_samples: i64 = r.get(7)?;
+            let buffering_total: i64 = r.get(8)?;
+            let buffering_samples: i64 = r.get(9)?;
+            let resolutions: String = r.get(10)?;
+            Ok(ServerStatRow {
+                provider: r.get(0)?,
+                server: r.get(1)?,
+                attempts: r.get(2)?,
+                successes: r.get(3)?,
+                errors: r.get(4)?,
+                interruptions: r.get(5)?,
+                avg_startup_ms: (startup_samples > 0)
+                    .then_some(startup_total as f64 / startup_samples as f64),
+                avg_buffering_ms: (buffering_samples > 0)
+                    .then_some(buffering_total as f64 / buffering_samples as f64),
+                resolutions: resolutions
+                    .split(',')
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect(),
+                last_success_at: r.get(11)?,
+                last_error_at: r.get(12)?,
+            })
+        })
+        .map(|rows| rows.flatten().collect())
+        .unwrap_or_default()
+    }
+
+    pub fn server_stats_map(&self) -> HashMap<(String, String), ServerStatRow> {
+        self.server_stats()
+            .into_iter()
+            .map(|r| ((r.provider.clone(), r.server.clone()), r))
+            .collect()
+    }
+
+    // ---------------------------------------------------- identidad multiproveedor
+
+    pub fn replace_anime_id_map(&self, entries: &[AnimeIdMapEntry]) -> Result<usize> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM anime_id_map", [])?;
+        let now = now_unix();
+        {
+            let mut stmt = tx.prepare(
+                "INSERT OR REPLACE INTO anime_id_map(map_key, kind, mal_id, anilist_id, kitsu_id,
+                                                      anidb_id, imdb_id, tmdb_id, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            )?;
+            for e in entries {
+                stmt.execute(params![
+                    e.map_key,
+                    e.kind,
+                    e.mal_id,
+                    e.anilist_id,
+                    e.kitsu_id,
+                    e.anidb_id,
+                    e.imdb_id,
+                    e.tmdb_id,
+                    now
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(entries.len())
+    }
+
+    pub fn anime_id_map_count(&self) -> usize {
+        let conn = self.conn.lock();
+        conn.query_row("SELECT COUNT(*) FROM anime_id_map", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap_or(0) as usize
+    }
+
+    pub fn anime_id_map_by_mal(&self, mal_id: i64) -> Option<AnimeIdMapEntry> {
+        let conn = self.conn.lock();
+        conn.query_row(
+            "SELECT map_key, kind, mal_id, anilist_id, kitsu_id, anidb_id, imdb_id, tmdb_id
+             FROM anime_id_map WHERE mal_id = ?1 LIMIT 1",
+            params![mal_id],
+            |r| {
+                Ok(AnimeIdMapEntry {
+                    map_key: r.get(0)?,
+                    kind: r.get(1)?,
+                    mal_id: r.get(2)?,
+                    anilist_id: r.get(3)?,
+                    kitsu_id: r.get(4)?,
+                    anidb_id: r.get(5)?,
+                    imdb_id: r.get(6)?,
+                    tmdb_id: r.get(7)?,
+                })
+            },
+        )
+        .optional()
+        .ok()
+        .flatten()
+    }
+
+    pub fn upsert_provider_entry(&self, e: &ProviderEntryRow) {
+        let conn = self.conn.lock();
+        let _ = conn.execute(
+            "INSERT INTO provider_entries(provider, provider_id, canonical_slug, title, cover,
+                                          year, kind, episode_count, mal_id, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             ON CONFLICT(provider, provider_id) DO UPDATE SET
+                canonical_slug = excluded.canonical_slug,
+                title = excluded.title,
+                cover = excluded.cover,
+                year = excluded.year,
+                kind = excluded.kind,
+                episode_count = excluded.episode_count,
+                mal_id = excluded.mal_id,
+                updated_at = excluded.updated_at",
+            params![
+                e.provider,
+                e.provider_id,
+                e.canonical_slug,
+                e.title,
+                e.cover,
+                e.year,
+                e.kind,
+                e.episode_count,
+                e.mal_id,
+                now_unix()
+            ],
+        );
+    }
+
+    pub fn clear_provider_entries_for_slug(&self, canonical_slug: &str) {
+        let conn = self.conn.lock();
+        let _ = conn.execute(
+            "DELETE FROM provider_entries WHERE canonical_slug = ?1",
+            params![canonical_slug],
+        );
+    }
+
+    pub fn provider_entries_for_slug(&self, canonical_slug: &str) -> Vec<ProviderEntryRow> {
+        let conn = self.conn.lock();
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT provider, provider_id, canonical_slug, title, cover, year, kind,
+                    episode_count, mal_id
+             FROM provider_entries WHERE canonical_slug = ?1 ORDER BY provider",
+        ) else {
+            return Vec::new();
+        };
+        stmt.query_map(params![canonical_slug], |r| {
+            Ok(ProviderEntryRow {
+                provider: r.get(0)?,
+                provider_id: r.get(1)?,
+                canonical_slug: r.get(2)?,
+                title: r.get(3)?,
+                cover: r.get(4)?,
+                year: r.get(5)?,
+                kind: r.get(6)?,
+                episode_count: r.get(7)?,
+                mal_id: r.get(8)?,
+            })
+        })
+        .map(|rows| rows.flatten().collect())
+        .unwrap_or_default()
+    }
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CacheTable {
     Metadata,
@@ -712,7 +1043,6 @@ fn map_state_row(r: &rusqlite::Row<'_>) -> Result<AnimeStateRow> {
         updated_at: r.get(10)?,
     })
 }
-
 /// Finalizado = todos los episodios disponibles vistos.
 fn update_completed(tx: &rusqlite::Transaction<'_>, anime_id: i64) -> Result<()> {
     let episode_count: i32 = tx.query_row(
@@ -904,6 +1234,106 @@ mod tests {
         db.clear_response_cache().unwrap();
         assert!(db.skip_cache_get("v2:52991:1:1559", None).is_none());
         assert!(db.skip_rules_get(16498, None).is_none());
+    }
+
+    #[test]
+    fn estadisticas_de_servidores_se_acumulan() {
+        let db = Database::open_in_memory().unwrap();
+        db.record_server_attempt("animeav1", "MP4Upload");
+        db.record_server_success("animeav1", "MP4Upload", Some(1200), None, Some("1080p"));
+        db.record_server_success("animeav1", "MP4Upload", Some(1800), None, Some("720p"));
+        db.record_server_error("animeav1", "MP4Upload");
+        db.record_server_interruption("animeav1", "MP4Upload", Some(500));
+        let rows = db.server_stats();
+        assert_eq!(rows.len(), 1);
+        let r = &rows[0];
+        assert_eq!(r.provider, "animeav1");
+        assert_eq!(r.server, "MP4Upload");
+        assert_eq!(r.attempts, 1);
+        assert_eq!(r.successes, 2);
+        assert_eq!(r.errors, 1);
+        assert_eq!(r.interruptions, 1);
+        assert_eq!(r.avg_startup_ms, Some(1500.0));
+        assert_eq!(r.avg_buffering_ms, Some(500.0));
+        assert_eq!(r.resolutions, vec!["1080p".to_string(), "720p".to_string()]);
+        assert!(r.last_success_at.is_some());
+        assert!(r.last_error_at.is_some());
+    }
+
+    #[test]
+    fn mapa_de_ids_y_entradas_externas_persisten() {
+        let db = Database::open_in_memory().unwrap();
+        let entries = vec![
+            AnimeIdMapEntry {
+                map_key: "mal:52991".into(),
+                kind: "TV".into(),
+                mal_id: Some(52991),
+                anilist_id: Some(154587),
+                kitsu_id: Some(46474),
+                anidb_id: Some(17583),
+                imdb_id: Some("tt28290201".into()),
+                tmdb_id: Some(209867),
+            },
+            AnimeIdMapEntry {
+                map_key: "mal:20".into(),
+                kind: "TV".into(),
+                mal_id: Some(20),
+                anilist_id: Some(20),
+                kitsu_id: None,
+                anidb_id: None,
+                imdb_id: None,
+                tmdb_id: None,
+            },
+        ];
+        assert_eq!(db.replace_anime_id_map(&entries).unwrap(), 2);
+        assert_eq!(db.anime_id_map_count(), 2);
+        let found = db.anime_id_map_by_mal(52991).unwrap();
+        assert_eq!(found.anilist_id, Some(154587));
+        assert_eq!(found.imdb_id.as_deref(), Some("tt28290201"));
+
+        let row = ProviderEntryRow {
+            provider: "tioanime".into(),
+            provider_id: "sousou-no-frieren".into(),
+            canonical_slug: "tioanime:sousou-no-frieren".into(),
+            title: "Sousou no Frieren".into(),
+            cover: "https://tioanime.com/portada.jpg".into(),
+            year: Some(2023),
+            kind: "TV Anime".into(),
+            episode_count: 28,
+            mal_id: Some(52991),
+        };
+        db.upsert_provider_entry(&row);
+        let rows = db.provider_entries_for_slug("tioanime:sousou-no-frieren");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].year, Some(2023));
+        assert_eq!(rows[0].mal_id, Some(52991));
+    }
+
+    #[test]
+    fn migracion_v3_crea_copia_de_respaldo_antes_de_migrar() {
+        let dir = std::env::temp_dir().join(format!("koma-mig-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("respaldo.db");
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(dir.join("respaldo.db.bak-v2"));
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(migrations::MIGRATIONS[0].1).unwrap();
+            conn.execute_batch(migrations::MIGRATIONS[1].1).unwrap();
+            conn.pragma_update(None, "user_version", 2).unwrap();
+            conn.execute(
+                "INSERT INTO settings(key, value, updated_at) VALUES ('clave', 'valor', 0)",
+                [],
+            )
+            .unwrap();
+        }
+        let db = Database::open(&path).unwrap();
+        let backup = dir.join("respaldo.db.bak-v2");
+        assert!(backup.exists(), "debe existir la copia de respaldo v2");
+        assert_eq!(db.get_setting("clave").as_deref(), Some("valor"));
+        assert_eq!(db.server_stats().len(), 0);
+        assert_eq!(db.anime_id_map_count(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

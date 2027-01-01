@@ -2,13 +2,45 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Embed tal y como lo entrega AnimeAV1 (`GET /anime/{slug}/{episode}`).
+/// Fuente reproducible candidata: embeds de AnimeAV1 y streams directos de otros
+/// proveedores (addon Stremio / agregador).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Embed {
     pub name: String,
     pub url: String,
     #[serde(rename = "type", default)]
     pub audio: String,
+    /// Stream ya resuelto (no requiere abrir una página de embed).
+    #[serde(default)]
+    pub direct: bool,
+    /// Cabecera `Referer` necesaria para el stream directo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub referer: Option<String>,
+    /// `User-Agent` recomendado por el proveedor para el stream directo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_agent: Option<String>,
+    /// Idioma real cuando el proveedor lo distingue: sub, latino, castellano, dub, original.
+    #[serde(default)]
+    pub language: String,
+    /// Calidad declarada por la fuente (480p, 720p, 1080p...), vacía si no se conoce.
+    #[serde(default)]
+    pub quality: String,
+}
+
+impl Embed {
+    /// Idioma efectivo para ordenar: el declarado o, si falta, el derivado de SUB/DUB.
+    pub fn effective_language(&self) -> &str {
+        if !self.language.is_empty() {
+            return &self.language;
+        }
+        if self.audio.eq_ignore_ascii_case("DUB") {
+            "dub"
+        } else if self.audio.eq_ignore_ascii_case("SUB") {
+            "sub"
+        } else {
+            ""
+        }
+    }
 }
 
 /// Respuesta de `GET /anime/{slug}/{episode}`.
@@ -51,6 +83,9 @@ pub struct ResolvedStream {
     pub url: String,
     /// Cabecera `Referer` necesaria para reproducir.
     pub referer: Option<String>,
+    /// `User-Agent` recomendado por la fuente directa.
+    #[serde(default)]
+    pub user_agent: Option<String>,
     /// Tipo de audio: "SUB" o "DUB".
     pub audio: String,
     /// `true` si es un manifiesto HLS.

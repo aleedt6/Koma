@@ -441,7 +441,11 @@ impl App {
                     p.text(
                         c + Vec2::new(0.0, 24.0),
                         Align2::CENTER_CENTER,
-                        "Buscando un servidor disponible…",
+                        if session.is_fallback() {
+                            "Cambiando de servidor…"
+                        } else {
+                            "Buscando un servidor disponible…"
+                        },
                         ty::medium(15.0),
                         theme::TEXT,
                     );

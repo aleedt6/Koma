@@ -18,7 +18,8 @@ use crate::services::home::{load_home, HomeData};
 use crate::services::images::ImageManager;
 use crate::services::network::HttpClient;
 use crate::services::paths::AppPaths;
-use crate::services::search::search_with_alternate_titles;
+use crate::services::scoring::{provider_server_key, rank_candidates, RankPrefs};
+use crate::services::search::search_unified;
 use crate::ui::animations::Anim;
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
@@ -416,6 +417,10 @@ pub struct PlayerUiState {
     pub next_anim: Anim,
     /// Último nivel de volumen mostrado (para animar la barra del OSD desde ahí).
     pub last_volume_level: f32,
+    /// Medición local del tiempo hasta el primer fotograma y de buffering.
+    pub video_load_started: Option<Instant>,
+    pub video_stats_recorded: bool,
+    pub buffering_started: Option<Instant>,
 }
 
 impl PlayerUiState {
@@ -440,6 +445,9 @@ impl PlayerUiState {
             wheel_point_accum: 0.0,
             skip_anim: Anim::new(0.0),
             next_anim: Anim::new(0.0),
+            video_load_started: None,
+            video_stats_recorded: false,
+            buffering_started: None,
         }
     }
 }
@@ -639,7 +647,7 @@ impl App {
 
         let rt = runtime_handle();
         let http = HttpClient::new();
-        let providers = ProviderHub::new(http);
+        let providers = ProviderHub::new(http.clone());
         let (bus, events) = EventBus::new(ctx.clone());
         let images = ImageManager::new(
             paths.clone(),
@@ -734,6 +742,26 @@ impl App {
             }
         );
         app.spawn_home();
+        let db_identity = app.db.clone();
+        app.rt.spawn(async move {
+            match crate::services::identity::sync_identity_cache(&http, &db_identity).await {
+                Ok(0) => {}
+                Ok(n) => tracing::info!("correspondencias Fribb actualizadas: {n} entradas"),
+                Err(e) => tracing::debug!("correspondencias Fribb no disponibles: {e}"),
+            }
+        });
+        let stremio = app.providers.stremio.clone();
+        app.rt.spawn(async move {
+            match stremio.fetch_manifest().await {
+                Ok(m) => tracing::info!(
+                    "addon Stremio: {} v{} ({} catálogos)",
+                    m.name,
+                    m.version,
+                    m.catalogs.len()
+                ),
+                Err(e) => tracing::debug!("manifest del addon Stremio no disponible: {e}"),
+            }
+        });
         app
     }
 
@@ -867,9 +895,10 @@ impl App {
     pub fn spawn_home(&mut self) {
         self.home.loading = true;
         let providers = self.providers.clone();
+        let db = self.db.clone();
         let bus = self.bus.clone();
         self.rt.spawn(async move {
-            let result = load_home(&providers).await.map_err(|e| e.to_string());
+            let result = load_home(&providers, &db).await.map_err(|e| e.to_string());
             bus.send(AppEvent::Home { result });
         });
     }
@@ -886,6 +915,9 @@ impl App {
         };
         let any_filter = filters.active_count() > 0;
         let combined = !text.is_empty() && !any_filter && page == 1;
+        let genre_only = page == 1 && filters.active_count() == 1 && !filters.genre.is_empty();
+        let plain_catalog = page == 1 && text.is_empty() && !any_filter;
+        let genre_slug = filters.genre.clone();
         let query = filters.to_query(&text, page);
         let rid = self.next_request();
         self.explore.request_id = rid;
@@ -907,9 +939,63 @@ impl App {
         let bus = self.bus.clone();
         self.rt.spawn(async move {
             let result: Result<SearchOutcome, String> = if combined {
-                search_with_alternate_titles(&providers, &db, &text)
+                search_unified(&providers, &db, &text)
                     .await
                     .map_err(|e| e.to_string())
+            } else if genre_only || plain_catalog {
+                let addon_fut = async {
+                    if plain_catalog {
+                        crate::services::aggregator::onair_all(&providers.stremio, &db).await
+                    } else {
+                        crate::services::aggregator::genre_all(&providers.stremio, &db, &genre_slug)
+                            .await
+                    }
+                };
+                let (native, addon) =
+                    tokio::join!(providers.catalog.catalog_page(&query), addon_fut);
+                match native {
+                    Ok(native_page) => {
+                        let native_total = native_page.total_results;
+                        let native_len = native_page.media.len() as u32;
+                        let media = crate::providers::stremio::merge_catalog_items(vec![
+                            native_page.media.clone(),
+                            addon,
+                        ]);
+                        let added = (media.len() as u32).saturating_sub(native_len);
+                        let total_results = if plain_catalog {
+                            native_total.saturating_add(added)
+                        } else {
+                            native_total.max(media.len() as u32)
+                        };
+                        Ok(SearchOutcome {
+                            page: crate::models::SearchPage {
+                                media,
+                                total_results,
+                                ..native_page
+                            },
+                            links: vec![],
+                        })
+                    }
+                    Err(err) => {
+                        if addon.is_empty() {
+                            Err(err.to_string())
+                        } else {
+                            let total_results = addon.len() as u32;
+                            Ok(SearchOutcome {
+                                page: crate::models::SearchPage {
+                                    current_page: 1,
+                                    has_next_page: false,
+                                    previous_page: None,
+                                    next_page: None,
+                                    total_pages: 1,
+                                    total_results,
+                                    media: addon,
+                                },
+                                links: vec![],
+                            })
+                        }
+                    }
+                }
             } else {
                 providers
                     .catalog
@@ -976,24 +1062,40 @@ impl App {
     pub fn spawn_detail(&mut self, slug: &str, request_id: u64) {
         let providers = self.providers.clone();
         let bus = self.bus.clone();
+        let db = self.db.clone();
         let slug_owned = slug.to_string();
         self.rt.spawn(async move {
-            let result: Result<DetailBundle, String> = async {
-                let detail = providers
-                    .episodes
-                    .detail(&slug_owned)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                let meta = match providers.metadata.metadata_for(&detail).await {
-                    Ok(m) => m,
-                    Err(e) => {
-                        tracing::debug!("metadatos no disponibles para {slug_owned}: {e}");
-                        None
+            let result: Result<DetailBundle, String> =
+                if crate::providers::stremio::is_external_slug(&slug_owned) {
+                    crate::services::aggregator::provider_detail(&providers, &db, &slug_owned).await
+                } else {
+                    match providers.episodes.detail(&slug_owned).await {
+                        Ok(mut detail) => {
+                            let detail_for_meta = detail.clone();
+                            let meta_fut = async {
+                                match providers.metadata.metadata_for(&detail_for_meta).await {
+                                    Ok(m) => m,
+                                    Err(e) => {
+                                        tracing::debug!(
+                                            "metadatos no disponibles para {slug_owned}: {e}"
+                                        );
+                                        None
+                                    }
+                                }
+                            };
+                            let (meta, ()) = tokio::join!(meta_fut, async {
+                                crate::services::aggregator::enrich_native_detail(
+                                    &providers.stremio,
+                                    &db,
+                                    &mut detail,
+                                )
+                                .await;
+                            });
+                            Ok(DetailBundle { detail, meta })
+                        }
+                        Err(e) => Err(e.to_string()),
                     }
                 };
-                Ok(DetailBundle { detail, meta })
-            }
-            .await;
             bus.send(AppEvent::Detail {
                 request_id,
                 slug: slug_owned,
@@ -1406,35 +1508,69 @@ impl App {
     pub fn spawn_sources(&self, session_id: u64, slug: String, episode: i32, attempt: u64) {
         let providers = self.providers.clone();
         let bus = self.bus.clone();
-        let prefer_dub = self.cfg.prefer_dub;
-        let preferred = self.cfg.preferred_server.clone();
+        let db = self.db.clone();
+        let audio_language = self.cfg.audio_language.clone();
+        let accept_other_audio = self.cfg.accept_other_audio;
+        let preferred_quality = self.cfg.preferred_quality.clone();
+        let preferred_server = self.cfg.preferred_server.clone();
+        let prefer_dub_legacy = self.cfg.prefer_dub;
         self.rt.spawn(async move {
-            let result: Result<Vec<crate::models::Embed>, String> =
+            let external = crate::providers::stremio::is_external_slug(&slug);
+            // Fuentes nativas de AnimeAV1 (solo si la ficha es nativa).
+            let (native_result, native_embeds, native_raw_names) = if external {
+                (None, Vec::new(), Vec::new())
+            } else {
                 match providers.episodes.episode_sources(&slug, episode).await {
                     Ok(src) => {
-                        let embeds = rank_embeds(&src.embeds, prefer_dub, &preferred);
-                        if embeds.is_empty() {
-                            let names: Vec<String> = {
-                                let mut v: Vec<String> = src
-                                    .embeds
-                                    .iter()
-                                    .map(|e| e.name.clone())
-                                    .collect::<std::collections::BTreeSet<_>>()
-                                    .into_iter()
-                                    .collect();
-                                v.truncate(6);
-                                v
-                            };
-                            Err(format!(
-                                "el proveedor solo ofrece servidores no compatibles ({})",
-                                names.join(", ")
-                            ))
-                        } else {
-                            Ok(embeds)
-                        }
+                        let names: Vec<String> = {
+                            let mut v: Vec<String> = src
+                                .embeds
+                                .iter()
+                                .map(|e| e.name.clone())
+                                .collect::<std::collections::BTreeSet<_>>()
+                                .into_iter()
+                                .collect();
+                            v.truncate(6);
+                            v
+                        };
+                        (Some(Ok(())), src.embeds, names)
                     }
-                    Err(e) => Err(e.to_string()),
-                };
+                    Err(e) => (Some(Err(e.to_string())), Vec::new(), Vec::new()),
+                }
+            };
+            // Fuentes directas del addon (proveedor base + proveedores asociados a la ficha).
+            let addon_embeds = crate::services::aggregator::episode_embeds(
+                &providers.stremio,
+                &db,
+                &slug,
+                episode,
+            )
+            .await;
+            let mut raw = native_embeds;
+            raw.extend(addon_embeds);
+            let prefs = RankPrefs {
+                audio_language: &audio_language,
+                accept_other_audio,
+                preferred_quality: &preferred_quality,
+                preferred_server: &preferred_server,
+                prefer_dub_legacy,
+            };
+            let stats = db.server_stats_map();
+            let ranked = rank_candidates(&raw, &prefs, &stats, crate::database::now_unix());
+            let result: Result<Vec<crate::models::Embed>, String> = if !ranked.is_empty() {
+                Ok(ranked)
+            } else if let Some(Err(e)) = native_result {
+                Err(e)
+            } else if !native_raw_names.is_empty() {
+                Err(format!(
+                    "el proveedor solo ofrece servidores no compatibles ({})",
+                    native_raw_names.join(", ")
+                ))
+            } else if !raw.is_empty() {
+                Err("No hay fuentes compatibles con el idioma elegido.".to_string())
+            } else {
+                Err("No hay fuentes disponibles para este episodio.".to_string())
+            };
             bus.send(AppEvent::SourcesLoaded {
                 session_id,
                 attempt,
@@ -1464,6 +1600,8 @@ impl App {
     pub fn handle_attempt(&mut self, session_id: u64, action: AttemptAction) {
         match action {
             AttemptAction::Resolve { attempt, embed } => {
+                let (provider, server) = provider_server_key(&embed);
+                self.db.record_server_attempt(&provider, &server);
                 self.spawn_resolve(session_id, attempt, embed);
             }
             AttemptAction::RefreshSources { attempt } => {
@@ -1622,23 +1760,29 @@ impl App {
         let ep = episode;
         self.external_play_pending = Some((slug.clone(), ep));
         let providers = self.providers.clone();
+        let db = self.db.clone();
         let bus = self.bus.clone();
         self.rt.spawn(async move {
-            let result: Result<DetailBundle, String> = async {
-                let detail = providers
-                    .episodes
-                    .detail(&slug)
+            let result: Result<DetailBundle, String> =
+                if crate::providers::stremio::is_external_slug(&slug) {
+                    crate::services::aggregator::provider_detail(&providers, &db, &slug).await
+                } else {
+                    async {
+                        let detail = providers
+                            .episodes
+                            .detail(&slug)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        let meta = providers
+                            .metadata
+                            .metadata_for(&detail)
+                            .await
+                            .ok()
+                            .flatten();
+                        Ok(DetailBundle { detail, meta })
+                    }
                     .await
-                    .map_err(|e| e.to_string())?;
-                let meta = providers
-                    .metadata
-                    .metadata_for(&detail)
-                    .await
-                    .ok()
-                    .flatten();
-                Ok(DetailBundle { detail, meta })
-            }
-            .await;
+                };
             bus.send(AppEvent::ExternalPlay {
                 slug,
                 episode: ep,
@@ -1713,7 +1857,16 @@ impl App {
                     match result {
                         Ok(outcome) => {
                             for item in &outcome.page.media {
-                                if !self.explore.items.iter().any(|i| i.slug == item.slug) {
+                                let key =
+                                    crate::providers::stremio::catalog_dedupe_key(&item.title);
+                                let duplicate = self.explore.items.iter().any(|i| {
+                                    i.slug == item.slug
+                                        || (!key.is_empty()
+                                            && crate::providers::stremio::catalog_dedupe_key(
+                                                &i.title,
+                                            ) == key)
+                                });
+                                if !duplicate {
                                     self.explore.items.push(item.clone());
                                 }
                             }
@@ -1856,12 +2009,17 @@ impl App {
                 embed,
                 result,
             } => {
+                let (provider, server) = provider_server_key(&embed);
+                let resolved_ok = result.is_ok();
                 let action = match &mut self.player {
                     Some(p) if p.session.session_id == session_id => {
                         p.session.on_stream_resolved(attempt, &embed, result)
                     }
                     _ => None,
                 };
+                if !resolved_ok {
+                    self.db.record_server_error(&provider, &server);
+                }
                 if let Some(a) = action {
                     self.handle_attempt(session_id, a);
                 }
@@ -2013,8 +2171,48 @@ impl App {
             let mut action: Option<(u64, AttemptAction)> = None;
             let mut config_sync: Option<PlayerConfigSnapshot> = None;
             let mut skip_fetch: Option<crate::player::playback::SkipFetchRequest> = None;
+            let mut stat_success: Option<(String, String, Option<u64>, Option<String>)> = None;
+            let mut stat_interruption: Option<(String, String, u64)> = None;
             if let Some(p) = self.player.as_mut() {
                 signals = p.session.update(now, &mpv_events, &self.cfg);
+                // Estadísticas locales: intento de carga → primer fotograma, buffering.
+                if p.session.current_stream.is_some()
+                    && p.session.state == PlaybackState::Loading
+                    && p.video_load_started.is_none()
+                {
+                    p.video_load_started = Some(now);
+                }
+                if p.session.buffering && p.buffering_started.is_none() {
+                    p.buffering_started = Some(now);
+                }
+                if !p.session.buffering {
+                    if let Some(started) = p.buffering_started.take() {
+                        let ms = now.duration_since(started).as_millis() as u64;
+                        if ms > 800 && p.session.has_video {
+                            if let Some(embed) = &p.session.current_embed {
+                                let (pr, sv) = provider_server_key(embed);
+                                stat_interruption = Some((pr, sv, ms));
+                            }
+                        }
+                    }
+                }
+                if p.session.has_video && !p.video_stats_recorded {
+                    p.video_stats_recorded = true;
+                    if let Some(embed) = &p.session.current_embed {
+                        let (pr, sv) = provider_server_key(embed);
+                        let startup = p
+                            .video_load_started
+                            .take()
+                            .map(|st| now.duration_since(st).as_millis() as u64);
+                        let res = (p.session.video_height > 0)
+                            .then(|| format!("{}p", p.session.video_height));
+                        stat_success = Some((pr, sv, startup, res));
+                    }
+                }
+                if p.session.current_stream.is_none() && !p.session.has_video {
+                    p.video_load_started = None;
+                    p.video_stats_recorded = false;
+                }
                 if signals.save_progress || signals.episode_ended {
                     let watched = if signals.episode_ended || p.session.is_watched() {
                         Some(true)
@@ -2058,6 +2256,19 @@ impl App {
                 {
                     ctx.request_repaint_after(Duration::from_millis(50));
                 }
+            }
+            if let Some((provider, server, startup, resolution)) = stat_success {
+                self.db.record_server_success(
+                    &provider,
+                    &server,
+                    startup,
+                    None,
+                    resolution.as_deref(),
+                );
+            }
+            if let Some((provider, server, ms)) = stat_interruption {
+                self.db
+                    .record_server_interruption(&provider, &server, Some(ms));
             }
             if let Some(up) = update {
                 self.persist_progress(up);

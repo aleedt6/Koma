@@ -273,6 +273,7 @@ impl EmbedStreamProvider {
             server: "HLS".into(),
             url: m3u8,
             referer: Some(REF_ZILLA_PLAYER.into()),
+            user_agent: None,
             audio: embed.audio.to_ascii_uppercase(),
             is_hls: true,
         })
@@ -297,6 +298,7 @@ impl EmbedStreamProvider {
             server: "MP4Upload".into(),
             url,
             referer: Some(REF_MP4UPLOAD.into()),
+            user_agent: None,
             audio: embed.audio.to_ascii_uppercase(),
             is_hls: false,
         })
@@ -321,12 +323,28 @@ impl EmbedStreamProvider {
             server: "YourUpload".into(),
             url,
             referer: Some(REF_YOURUPLOAD.into()),
+            user_agent: None,
             audio: embed.audio.to_ascii_uppercase(),
             is_hls: false,
         })
     }
 
     async fn resolve_direct(&self, embed: &Embed, is_hls: bool) -> PResult<ResolvedStream> {
+        if embed.direct {
+            // El agregador ya entrega una URL multimedia directa: no se abre como página.
+            let kind = StreamKind::detect(&embed.url);
+            if kind == StreamKind::Unknown && !embed.url.contains(".m3u8") {
+                return Err(ProviderError::Parse("URL directa no reconocida".into()));
+            }
+            return Ok(ResolvedStream {
+                server: embed.name.clone(),
+                url: embed.url.clone(),
+                referer: embed.referer.clone(),
+                user_agent: embed.user_agent.clone(),
+                audio: embed.audio.to_ascii_uppercase(),
+                is_hls,
+            });
+        }
         let server = if is_hls { "HLS" } else { "MP4" };
         self.http
             .probe_media(&embed.url, Some(REF_ANIMEAV1), is_hls)
@@ -335,6 +353,7 @@ impl EmbedStreamProvider {
             server: server.into(),
             url: embed.url.clone(),
             referer: Some(REF_ANIMEAV1.into()),
+            user_agent: None,
             audio: embed.audio.to_ascii_uppercase(),
             is_hls,
         })
@@ -344,6 +363,13 @@ impl EmbedStreamProvider {
 #[async_trait]
 impl StreamProvider for EmbedStreamProvider {
     async fn resolve(&self, embed: &Embed) -> PResult<ResolvedStream> {
+        // Los streams directos de proveedores externos ya vienen resueltos por el addon.
+        if embed.direct {
+            let is_hls = StreamKind::detect(&embed.url) == StreamKind::Hls
+                || embed.url.contains(".m3u8")
+                || classify(embed) == ServerKind::Zilla;
+            return self.resolve_direct(embed, is_hls).await;
+        }
         match classify(embed) {
             ServerKind::Zilla => self.resolve_zilla(embed).await,
             ServerKind::DirectHls => self.resolve_direct(embed, true).await,
@@ -364,6 +390,11 @@ mod tests {
             name: name.into(),
             url: url.into(),
             audio: audio.into(),
+            direct: false,
+            referer: None,
+            user_agent: None,
+            language: String::new(),
+            quality: String::new(),
         }
     }
 

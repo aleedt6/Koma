@@ -24,7 +24,12 @@ async fn main() {
                 Err(e) => println!("ERR {e:?}"),
             }
         }
-        "home" => match load_home(&hub).await {
+        "home" => match load_home(
+            &hub,
+            &koma::database::Database::open_in_memory().expect("db"),
+        )
+        .await
+        {
             Ok(h) => {
                 println!(
                     "hero={:?} latest={} rows={:?}",
@@ -85,6 +90,112 @@ async fn main() {
                 Err(e) => println!("ERR {e:?}"),
             }
         }
-        _ => println!("comando desconocido"),
+        "multi" => {
+            let db = koma::database::Database::open_in_memory().expect("db");
+            let q = args.get(2).map(String::as_str).unwrap_or("frieren");
+            println!("--- search_unified({q})");
+            match koma::services::search::search_unified(&hub, &db, q).await {
+                Ok(out) => {
+                    println!(
+                        "total={} items={}",
+                        out.page.total_results,
+                        out.page.media.len()
+                    );
+                    for m in out.page.media.iter().take(20) {
+                        println!("  {} | {} | {}", m.slug, m.title, m.kind);
+                    }
+                }
+                Err(e) => println!("ERR {e}"),
+            }
+            let slug = args
+                .get(3)
+                .map(String::as_str)
+                .unwrap_or("tioanime:sousou-no-frieren");
+            println!("--- provider_detail({slug})");
+            match koma::services::aggregator::provider_detail(&hub, &db, slug).await {
+                Ok(b) => {
+                    println!(
+                        "id={} title={} year={:?} eps={} mal={:?} meta={} banner={}",
+                        b.detail.id,
+                        b.detail.title,
+                        b.detail.year,
+                        b.detail.episodes.len(),
+                        b.detail.mal_id,
+                        b.meta.is_some(),
+                        b.meta.as_ref().and_then(|m| m.banner.as_ref()).is_some()
+                    );
+                    for row in koma::services::aggregator::stored_provider_entries(&db, slug) {
+                        println!(
+                            "  entry {}:{} eps={} year={:?}",
+                            row.provider, row.provider_id, row.episode_count, row.year
+                        );
+                    }
+                }
+                Err(e) => println!("ERR {e}"),
+            }
+            println!("--- episode_embeds({slug}, ep 1)");
+            let embeds =
+                koma::services::aggregator::episode_embeds(&hub.stremio, &db, slug, 1).await;
+            println!("embeds={}", embeds.len());
+            for e in &embeds {
+                println!(
+                    "  {} | audio={} lang={} direct={} ref={:?} url={}",
+                    e.name, e.audio, e.language, e.direct, e.referer, e.url
+                );
+            }
+            if let Some(first) = embeds.first() {
+                match hub.streams.resolve(first).await {
+                    Ok(r) => println!(
+                        "  resolve OK server={} hls={} ua={} url={}",
+                        r.server,
+                        r.is_hls,
+                        r.user_agent.is_some(),
+                        r.url
+                    ),
+                    Err(e) => println!("  resolve ERR {e}"),
+                }
+            }
+        }
+        "homecount" => {
+            let db = koma::database::Database::open_in_memory().expect("db");
+            match load_home(&hub, &db).await {
+                Ok(h) => {
+                    println!(
+                        "hero={:?} latest={} rows={}",
+                        h.hero.as_ref().map(|b| b.detail.title.clone()),
+                        h.latest.len(),
+                        h.rows.len()
+                    );
+                    for row in &h.rows {
+                        let ext = row.items.iter().filter(|i| i.slug.contains(':')).count();
+                        println!(
+                            "row {:?} total={} externos={} muestra={:?}",
+                            row.kind,
+                            row.items.len(),
+                            ext,
+                            row.items
+                                .iter()
+                                .filter(|i| i.slug.contains(':'))
+                                .map(|i| i.slug.clone())
+                                .collect::<Vec<_>>()
+                        );
+                    }
+                }
+                Err(e) => println!("ERR {e}"),
+            }
+        }
+        "fribb" => {
+            let db = koma::database::Database::open_in_memory().expect("db");
+            let t = std::time::Instant::now();
+            match koma::services::identity::sync_identity_cache(&HttpClient::new(), &db).await {
+                Ok(n) => println!(
+                    "fribb ok: {n} entradas en {:.2}s (tabla={})",
+                    t.elapsed().as_secs_f64(),
+                    db.anime_id_map_count()
+                ),
+                Err(e) => println!("fribb ERR: {e}"),
+            }
+        }
+        _ => println!("comando desconocido (detail|home|sources|search|multi|fribb)"),
     }
 }

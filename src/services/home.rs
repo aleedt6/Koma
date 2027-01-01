@@ -6,8 +6,11 @@
 //! - Se eliminan duplicados entre filas para no repetir el mismo anime innecesariamente.
 
 use crate::core::errors::{PResult, ProviderError};
+use crate::database::Database;
 use crate::models::{CatalogItem, DetailBundle, EpisodeRelease};
+use crate::providers::stremio::catalog_dedupe_key;
 use crate::providers::{CatalogQuery, ProviderHub};
+use crate::services::aggregator;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -141,7 +144,8 @@ fn query(order: &str, status: &str, page: u32) -> CatalogQuery {
 }
 
 /// Carga completa de Inicio. Tolera fallos parciales: devuelve lo que haya funcionado.
-pub async fn load_home(providers: &ProviderHub) -> PResult<HomeData> {
+/// Los proveedores externos aportan animes nuevos a «En emisión» sin duplicar los nativos.
+pub async fn load_home(providers: &ProviderHub, db: &Database) -> PResult<HomeData> {
     let q_air_pop_1 = query("popular", "emision", 1);
     let q_air_pop_2 = query("popular", "emision", 2);
     let q_air_score_1 = query("score", "emision", 1);
@@ -149,7 +153,7 @@ pub async fn load_home(providers: &ProviderHub) -> PResult<HomeData> {
     let q_pop_1 = query("popular", "", 1);
     let q_score_1 = query("score", "", 1);
     let q_score_2 = query("score", "", 2);
-    let (latest, airing1, airing2, airing_score1, airing_score2, popular1, top1, top2) = tokio::join!(
+    let (latest, airing1, airing2, airing_score1, airing_score2, popular1, top1, top2, addon_air) = tokio::join!(
         providers.catalog.latest_episodes(),
         providers.catalog.catalog_page(&q_air_pop_1),
         providers.catalog.catalog_page(&q_air_pop_2),
@@ -158,6 +162,7 @@ pub async fn load_home(providers: &ProviderHub) -> PResult<HomeData> {
         providers.catalog.catalog_page(&q_pop_1),
         providers.catalog.catalog_page(&q_score_1),
         providers.catalog.catalog_page(&q_score_2),
+        aggregator::onair_all(&providers.stremio, db),
     );
 
     let mut issues = Vec::new();
@@ -237,10 +242,54 @@ pub async fn load_home(providers: &ProviderHub) -> PResult<HomeData> {
         tracing::debug!("Inicio con avisos parciales: {}", issues.join(" · "));
     }
 
+    // «En emisión»: nativos primero (máx. 12) + animes nuevos de proveedores externos
+    // que no existan ya en ninguna fila nativa (hasta completar 18).
+    let mut airing_combined: Vec<CatalogItem> = Vec::new();
+    let mut seen_titles = std::collections::HashSet::new();
+    if let Some(h) = &hero {
+        seen_titles.insert(catalog_dedupe_key(&h.detail.title));
+    }
+    for list in [&a1, &a2, &a3, &a4, &p1, &t1, &t2] {
+        for item in list {
+            seen_titles.insert(catalog_dedupe_key(&item.title));
+        }
+    }
+    for list in [&a1, &a2, &a3, &a4] {
+        for item in list {
+            if airing_combined.len() >= 12 {
+                break;
+            }
+            let key = catalog_dedupe_key(&item.title);
+            if airing_combined
+                .iter()
+                .any(|i| i.slug == item.slug || catalog_dedupe_key(&i.title) == key)
+            {
+                continue;
+            }
+            airing_combined.push(item.clone());
+        }
+    }
+    for item in addon_air {
+        if airing_combined.len() >= 18 {
+            break;
+        }
+        let key = catalog_dedupe_key(&item.title);
+        if key.is_empty() || seen_titles.contains(&key) {
+            continue;
+        }
+        if airing_combined
+            .iter()
+            .any(|i| catalog_dedupe_key(&i.title) == key)
+        {
+            continue;
+        }
+        airing_combined.push(item);
+    }
+
     let (latest, rows) = build_rows(
         hero.as_ref().map(|h| h.detail.slug.as_str()),
         latest_vec,
-        vec![a1, a2, a3, a4],
+        vec![airing_combined],
         vec![p1],
         vec![t1, t2],
     );

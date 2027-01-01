@@ -93,7 +93,63 @@ CREATE TABLE IF NOT EXISTS skip_rules (
 );
 "#,
     ),
+    (
+        3,
+        r#"
+CREATE TABLE IF NOT EXISTS server_stats (
+    provider TEXT NOT NULL,
+    server TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    successes INTEGER NOT NULL DEFAULT 0,
+    errors INTEGER NOT NULL DEFAULT 0,
+    interruptions INTEGER NOT NULL DEFAULT 0,
+    total_startup_ms INTEGER NOT NULL DEFAULT 0,
+    startup_samples INTEGER NOT NULL DEFAULT 0,
+    total_buffering_ms INTEGER NOT NULL DEFAULT 0,
+    buffering_samples INTEGER NOT NULL DEFAULT 0,
+    resolutions TEXT NOT NULL DEFAULT '',
+    last_success_at INTEGER,
+    last_error_at INTEGER,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (provider, server)
+);
+
+CREATE TABLE IF NOT EXISTS anime_id_map (
+    map_key TEXT PRIMARY KEY,
+    kind TEXT NOT NULL DEFAULT '',
+    mal_id INTEGER,
+    anilist_id INTEGER,
+    kitsu_id INTEGER,
+    anidb_id INTEGER,
+    imdb_id TEXT,
+    tmdb_id INTEGER,
+    updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_anime_id_map_mal ON anime_id_map(mal_id);
+CREATE INDEX IF NOT EXISTS idx_anime_id_map_anilist ON anime_id_map(anilist_id);
+
+CREATE TABLE IF NOT EXISTS provider_entries (
+    provider TEXT NOT NULL,
+    provider_id TEXT NOT NULL,
+    canonical_slug TEXT NOT NULL,
+    title TEXT NOT NULL,
+    cover TEXT NOT NULL DEFAULT '',
+    year INTEGER,
+    kind TEXT NOT NULL DEFAULT '',
+    episode_count INTEGER NOT NULL DEFAULT 0,
+    mal_id INTEGER,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY(provider, provider_id)
+);
+CREATE INDEX IF NOT EXISTS idx_provider_entries_slug ON provider_entries(canonical_slug);
+"#,
+    ),
 ];
+
+/// Versión de esquema más reciente definida en `MIGRATIONS`.
+pub fn latest_version() -> i32 {
+    MIGRATIONS.last().map(|(v, _)| *v).unwrap_or(0)
+}
 
 pub fn apply(conn: &mut Connection) -> Result<()> {
     let current: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
